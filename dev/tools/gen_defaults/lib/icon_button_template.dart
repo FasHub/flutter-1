@@ -5,107 +5,306 @@
 import 'template.dart';
 
 class IconButtonTemplate extends TokenTemplate {
-  const IconButtonTemplate(super.fileName, super.tokens)
-      : super(colorSchemePrefix: '_colors.',
-  );
+  const IconButtonTemplate(
+    this.tokenGroup,
+    super.blockName,
+    super.fileName,
+    super.tokens, {
+    super.colorSchemePrefix = '_colors.',
+  });
+
+  final String tokenGroup;
+
+  String _backgroundColor() {
+    switch (tokenGroup) {
+      case 'md.comp.filled-icon-button':
+      case 'md.comp.filled-tonal-icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.disabled)) {
+        return ${componentColor('$tokenGroup.disabled.container')};
+      }
+      if (states.contains(WidgetState.selected)) {
+        return ${componentColor('$tokenGroup.selected.container')};
+      }
+      if (toggleable) { // toggleable but unselected case
+        return ${componentColor('$tokenGroup.unselected.container')};
+      }
+      return ${componentColor('$tokenGroup.container')};
+    })''';
+      case 'md.comp.outlined-icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.disabled)) {
+        if (states.contains(WidgetState.selected)) {
+          return ${componentColor('$tokenGroup.disabled.selected.container')};
+        }
+        return Colors.transparent;
+      }
+      if (states.contains(WidgetState.selected)) {
+        return ${componentColor('$tokenGroup.selected.container')};
+      }
+      return Colors.transparent;
+    })''';
+    }
+    return '''
+
+    const MaterialStatePropertyAll<Color?>(Colors.transparent)''';
+  }
+
+  String _foregroundColor() {
+    switch (tokenGroup) {
+      case 'md.comp.filled-icon-button':
+      case 'md.comp.filled-tonal-icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.disabled)) {
+        return ${componentColor('$tokenGroup.disabled.icon')};
+      }
+      if (states.contains(WidgetState.selected)) {
+        return ${componentColor('$tokenGroup.toggle.selected.icon')};
+      }
+      if (toggleable) { // toggleable but unselected case
+        return ${componentColor('$tokenGroup.toggle.unselected.icon')};
+      }
+      return ${componentColor('$tokenGroup.icon')};
+    })''';
+      case 'md.comp.outlined-icon-button':
+      case 'md.comp.icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.disabled)) {
+        return ${componentColor('$tokenGroup.disabled.icon')};
+      }
+      if (states.contains(WidgetState.selected)) {
+        return ${componentColor('$tokenGroup.selected.icon')};
+      }
+      return ${componentColor('$tokenGroup.unselected.icon')};
+    })''';
+    }
+    return '''
+
+    const MaterialStatePropertyAll<Color?>(Colors.transparent)''';
+  }
+
+  String _overlayColor() {
+    switch (tokenGroup) {
+      case 'md.comp.filled-icon-button':
+      case 'md.comp.filled-tonal-icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.selected)) {
+        if (states.contains(WidgetState.pressed)) {
+          return ${componentColor('$tokenGroup.toggle.selected.pressed.state-layer')}.withOpacity(${opacity('$tokenGroup.pressed.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return ${componentColor('$tokenGroup.toggle.selected.hover.state-layer')}.withOpacity(${opacity('$tokenGroup.hover.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.focused)) {
+          return ${componentColor('$tokenGroup.toggle.selected.focus.state-layer')}.withOpacity(${opacity('$tokenGroup.focus.state-layer.opacity')});
+        }
+      }
+      if (toggleable) { // toggleable but unselected case
+        if (states.contains(WidgetState.pressed)) {
+          return ${componentColor('$tokenGroup.toggle.unselected.pressed.state-layer')}.withOpacity(${opacity('$tokenGroup.pressed.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return ${componentColor('$tokenGroup.toggle.unselected.hover.state-layer')}.withOpacity(${opacity('$tokenGroup.hover.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.focused)) {
+          return ${componentColor('$tokenGroup.toggle.unselected.focus.state-layer')}.withOpacity(${opacity('$tokenGroup.focus.state-layer.opacity')});
+        }
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return ${componentColor('$tokenGroup.pressed.state-layer')};
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return ${componentColor('$tokenGroup.hover.state-layer')};
+      }
+      if (states.contains(WidgetState.focused)) {
+        return ${componentColor('$tokenGroup.focus.state-layer')};
+      }
+      return Colors.transparent;
+    })''';
+      case 'md.comp.outlined-icon-button':
+        return '''
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.selected)) {
+        if (states.contains(WidgetState.pressed)) {
+          return ${componentColor('$tokenGroup.selected.pressed.state-layer')}.withOpacity(${opacity('$tokenGroup.pressed.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return ${componentColor('$tokenGroup.selected.hover.state-layer')}.withOpacity(${opacity('$tokenGroup.hover.state-layer.opacity')});
+        }
+        if (states.contains(WidgetState.focused)) {
+          return ${componentColor('$tokenGroup.selected.focus.state-layer')}.withOpacity(${opacity('$tokenGroup.focus.state-layer.opacity')});
+        }
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return ${componentColor('$tokenGroup.unselected.pressed.state-layer')}.withOpacity(${opacity('$tokenGroup.pressed.state-layer.opacity')});
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return ${componentColor('$tokenGroup.unselected.hover.state-layer')}.withOpacity(${opacity('$tokenGroup.hover.state-layer.opacity')});
+      }
+      if (states.contains(WidgetState.focused)) {
+        return ${componentColor('$tokenGroup.unselected.focus.state-layer')}.withOpacity(${opacity('$tokenGroup.focus.state-layer.opacity')});
+      }
+      return Colors.transparent;
+    })''';
+      case 'md.comp.icon-button':
+        return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.selected)) {
+        if (states.contains(WidgetState.pressed)) {
+          return ${componentColor('$tokenGroup.selected.pressed.state-layer')};
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return ${componentColor('$tokenGroup.selected.hover.state-layer')};
+        }
+        if (states.contains(WidgetState.focused)) {
+          return ${componentColor('$tokenGroup.selected.focus.state-layer')};
+        }
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return ${componentColor('$tokenGroup.unselected.pressed.state-layer')};
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return ${componentColor('$tokenGroup.unselected.hover.state-layer')};
+      }
+      if (states.contains(WidgetState.focused)) {
+        return ${componentColor('$tokenGroup.unselected.focus.state-layer')};
+      }
+      return Colors.transparent;
+    })''';
+    }
+    return '''
+
+    const MaterialStatePropertyAll<Color?>(Colors.transparent)''';
+  }
+
+  String _minimumSize() {
+    if (tokenAvailable('$tokenGroup.container.height') &&
+        tokenAvailable('$tokenGroup.container.width')) {
+      return '''
+
+    const MaterialStatePropertyAll<Size>(Size(${getToken('$tokenGroup.container.width')}, ${getToken('$tokenGroup.container.height')}))''';
+    } else {
+      return '''
+
+    const MaterialStatePropertyAll<Size>(Size(40.0, 40.0))''';
+    }
+  }
+
+  String _shape() {
+    if (tokenAvailable('$tokenGroup.container.shape')) {
+      return '''
+
+    const MaterialStatePropertyAll<OutlinedBorder>(${shape("$tokenGroup.container", "")})''';
+    } else {
+      return '''
+
+    const MaterialStatePropertyAll<OutlinedBorder>(${shape("$tokenGroup.state-layer", "")})''';
+    }
+  }
+
+  String _side() {
+    if (tokenAvailable('$tokenGroup.unselected.outline.color')) {
+      return '''
+
+    WidgetStateProperty.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.selected)) {
+        return null;
+      } else {
+        if (states.contains(WidgetState.disabled)) {
+          return BorderSide(color: ${componentColor('$tokenGroup.disabled.unselected.outline')});
+        }
+        return BorderSide(color: ${componentColor('$tokenGroup.unselected.outline')});
+      }
+    })''';
+    }
+    return ''' null''';
+  }
+
+  String _elevationColor(String token) {
+    if (tokenAvailable(token)) {
+      return 'MaterialStatePropertyAll<Color>(${color(token)})';
+    } else {
+      return 'const MaterialStatePropertyAll<Color>(Colors.transparent)';
+    }
+  }
 
   @override
-  String generate() => '''
-// Generated version ${tokens["version"]}
-class _TokenDefaultsM3 extends ButtonStyle {
-  _TokenDefaultsM3(this.context)
+  String generate() =>
+      '''
+class _${blockName}DefaultsM3 extends ButtonStyle {
+  _${blockName}DefaultsM3(this.context, this.toggleable)
     : super(
         animationDuration: kThemeChangeDuration,
         enableFeedback: true,
         alignment: Alignment.center,
       );
 
-    final BuildContext context;
-    late final ColorScheme _colors = Theme.of(context).colorScheme;
+  final BuildContext context;
+  final bool toggleable;
+  late final ColorScheme _colors = Theme.of(context).colorScheme;
 
   // No default text style
 
   @override
-  MaterialStateProperty<Color?>? get backgroundColor =>
-    ButtonStyleButton.allOrNull<Color>(Colors.transparent);
+  WidgetStateProperty<Color?>? get backgroundColor =>${_backgroundColor()};
 
   @override
-  MaterialStateProperty<Color?>? get foregroundColor =>
-    MaterialStateProperty.resolveWith((Set<MaterialState> states) {
-      if (states.contains(MaterialState.disabled)) {
-        return ${componentColor('md.comp.icon-button.disabled.icon')};
-      }
-      if (states.contains(MaterialState.selected)) {
-        return ${componentColor('md.comp.icon-button.selected.icon')};
-      }
-      return ${componentColor('md.comp.icon-button.unselected.icon')};
-    });
+  WidgetStateProperty<Color?>? get foregroundColor =>${_foregroundColor()};
 
  @override
-  MaterialStateProperty<Color?>? get overlayColor =>
-    MaterialStateProperty.resolveWith((Set<MaterialState> states) {
-      if (states.contains(MaterialState.selected)) {
-        if (states.contains(MaterialState.hovered)) {
-          return ${componentColor('md.comp.icon-button.selected.hover.state-layer')};
-        }
-        if (states.contains(MaterialState.focused)) {
-          return ${componentColor('md.comp.icon-button.selected.focus.state-layer')};
-        }
-        if (states.contains(MaterialState.pressed)) {
-          return ${componentColor('md.comp.icon-button.selected.pressed.state-layer')};
-        }
-      }
-      if (states.contains(MaterialState.hovered)) {
-        return ${componentColor('md.comp.icon-button.unselected.hover.state-layer')};
-      }
-      if (states.contains(MaterialState.focused)) {
-        return ${componentColor('md.comp.icon-button.unselected.focus.state-layer')};
-      }
-      if (states.contains(MaterialState.pressed)) {
-        return ${componentColor('md.comp.icon-button.unselected.pressed.state-layer')};
-      }
-      return null;
-    });
-
-  // No default shadow color
-
-  // No default surface tint color
+  WidgetStateProperty<Color?>? get overlayColor =>${_overlayColor()};
 
   @override
-  MaterialStateProperty<double>? get elevation =>
-    ButtonStyleButton.allOrNull<double>(0.0);
+  WidgetStateProperty<double>? get elevation =>
+    const MaterialStatePropertyAll<double>(0.0);
 
   @override
-  MaterialStateProperty<EdgeInsetsGeometry>? get padding =>
-    ButtonStyleButton.allOrNull<EdgeInsetsGeometry>(const EdgeInsets.all(8.0));
+  WidgetStateProperty<Color>? get shadowColor =>
+    ${_elevationColor("$tokenGroup.container.shadow-color")};
 
   @override
-  MaterialStateProperty<Size>? get minimumSize =>
-    ButtonStyleButton.allOrNull<Size>(const Size(${tokens["md.comp.icon-button.state-layer.size"]}, ${tokens["md.comp.icon-button.state-layer.size"]}));
+  WidgetStateProperty<Color>? get surfaceTintColor =>
+    ${_elevationColor("$tokenGroup.container.surface-tint-layer.color")};
+
+  @override
+  WidgetStateProperty<EdgeInsetsGeometry>? get padding =>
+    const MaterialStatePropertyAll<EdgeInsetsGeometry>(EdgeInsets.all(8.0));
+
+  @override
+  WidgetStateProperty<Size>? get minimumSize =>${_minimumSize()};
 
   // No default fixedSize
 
   @override
-  MaterialStateProperty<Size>? get maximumSize =>
-    ButtonStyleButton.allOrNull<Size>(Size.infinite);
-
-  // No default side
+  WidgetStateProperty<Size>? get maximumSize =>
+    const MaterialStatePropertyAll<Size>(Size.infinite);
 
   @override
-  MaterialStateProperty<OutlinedBorder>? get shape =>
-    ButtonStyleButton.allOrNull<OutlinedBorder>(${shape("md.comp.icon-button.state-layer")});
+  WidgetStateProperty<double>? get iconSize =>
+    const MaterialStatePropertyAll<double>(${getToken("$tokenGroup.icon.size")});
 
   @override
-  MaterialStateProperty<MouseCursor?>? get mouseCursor =>
-    MaterialStateProperty.resolveWith((Set<MaterialState> states) {
-      if (states.contains(MaterialState.disabled)) {
-        return SystemMouseCursors.basic;
-      }
-      return SystemMouseCursors.click;
-    });
+  WidgetStateProperty<BorderSide?>? get side =>${_side()};
 
   @override
-  VisualDensity? get visualDensity => Theme.of(context).visualDensity;
+  WidgetStateProperty<OutlinedBorder>? get shape =>${_shape()};
+
+  @override
+  WidgetStateProperty<MouseCursor?>? get mouseCursor => WidgetStateMouseCursor.adaptiveClickable;
+
+  @override
+  VisualDensity? get visualDensity => VisualDensity.standard;
 
   @override
   MaterialTapTargetSize? get tapTargetSize => Theme.of(context).materialTapTargetSize;
@@ -114,5 +313,4 @@ class _TokenDefaultsM3 extends ButtonStyle {
   InteractiveInkFeatureFactory? get splashFactory => Theme.of(context).splashFactory;
 }
 ''';
-
 }

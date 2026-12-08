@@ -2,97 +2,188 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:meta/meta.dart';
 import 'package:yaml/yaml.dart';
 
 import 'base/file_system.dart';
 import 'base/logger.dart';
 import 'base/utils.dart';
+import 'features.dart';
 import 'project.dart';
+import 'template.dart';
 import 'version.dart';
 
-enum FlutterProjectType {
-  /// This is the default project with the user-managed host code.
+/// The result of parsing `--template=` for `flutter create` and related commands.
+@immutable
+sealed class ParsedFlutterTemplateType {
+  const ParsedFlutterTemplateType();
+
+  String get cliName;
+  String get helpText;
+
+  static const _values = <ParsedFlutterTemplateType>[
+    ...FlutterTemplateType.values,
+    ...RemovedFlutterTemplateType.values,
+  ];
+
+  /// Parses and returns a [ParsedFlutterTemplateType], if any, for [cliName].
+  ///
+  /// If no match is found, `null` is returned.
+  static ParsedFlutterTemplateType? fromCliName(String cliName) {
+    for (final ParsedFlutterTemplateType type in _values) {
+      if (cliName == type.cliName) {
+        return type;
+      }
+    }
+    return null;
+  }
+
+  /// Returns template types that are enabled based on the current [featureFlags].
+  static List<ParsedFlutterTemplateType> enabledValues(FeatureFlags featureFlags) {
+    final List<ParsedFlutterTemplateType> values = _values.toList();
+    return values..retainWhere((ParsedFlutterTemplateType templateType) {
+      return templateType.isEnabled(featureFlags);
+    });
+  }
+
+  /// Whether the flag is enabled based on a flag being set.
+  bool isEnabled(FeatureFlags featureFlags) => true;
+}
+
+/// A [ParsedFlutterTemplateType] that is no longer operable.
+///
+/// The CLI can give a hint to a developer that the [cliName] _did_ use to exist,
+/// but does no longer, and provides [helpText] for other resources to use instead.
+enum RemovedFlutterTemplateType implements ParsedFlutterTemplateType {
+  skeleton(
+    helpText:
+        'Formerly generated a list view / detail view Flutter application that '
+        'followed some community best practices. For up to date resources, see '
+        'https://flutter.github.io/samples, https://docs.flutter.dev/codelabs, '
+        'and community resources such as https://flutter-builder.app/.',
+  );
+
+  const RemovedFlutterTemplateType({required this.helpText});
+
+  @override
+  bool isEnabled(FeatureFlags featureFlags) => true;
+
+  @override
+  final String helpText;
+
+  @override
+  String get cliName => snakeCase(name);
+}
+
+/// The result of parsing a recognized `--template` for `flutter create` and related commands.
+enum FlutterTemplateType implements ParsedFlutterTemplateType {
+  /// The default project with the user-managed host code.
+  ///
   /// It is different than the "module" template in that it exposes and doesn't
   /// manage the platform code.
-  app,
-  /// A List/Detail app template that follows community best practices.
-  skeleton,
-  /// The is a project that has managed platform host code. It is an application with
-  /// ephemeral .ios and .android directories that can be updated automatically.
-  module,
-  /// This is a Flutter Dart package project. It doesn't have any native
-  /// components, only Dart.
-  package,
-  /// This is a native plugin project.
-  plugin,
+  app(helpText: '(default) Generate a Flutter application.'),
+
+  /// A project that has managed platform host code.
+  ///
+  /// It is an application with ephemeral .ios and .android directories that can be updated automatically.
+  module(
+    helpText:
+        'Generate a project to add a Flutter module to an existing Android or iOS application.',
+  ),
+
+  /// A Flutter Dart package project.
+  ///
+  /// It doesn't have any native components, only Dart.
+  package(helpText: 'Generate a shareable Flutter project containing modular Dart code.'),
+
+  /// A Dart package project with external builds for native components.
+  packageFfi(
+    helpText:
+        'Generate a shareable Dart/Flutter project containing an API '
+        'in Dart code with a platform-specific implementation through dart:ffi for Android, iOS, '
+        'Linux, macOS, and Windows.',
+  ),
+
+  /// A native plugin project.
+  plugin(
+    helpText:
+        'Generate a shareable Flutter project containing an API '
+        'in Dart code with a platform-specific implementation through method channels for Android, iOS, '
+        'Linux, macOS, Windows, web, or any combination of these.',
+  ),
+
   /// This is an FFI native plugin project.
-  ffiPlugin,
+  pluginFfi(
+    helpText:
+        '(deprecated) Generate a shareable Flutter project containing an API '
+        'in Dart code with a platform-specific implementation through dart:ffi for Android, iOS, '
+        'Linux, macOS, Windows, or any combination of these. '
+        'Use "package_ffi" instead.',
+  );
+
+  const FlutterTemplateType({required this.helpText});
+
+  @override
+  bool isEnabled(FeatureFlags featureFlags) {
+    return switch (this) {
+      FlutterTemplateType.packageFfi => featureFlags.isNativeAssetsEnabled,
+      _ => true,
+    };
+  }
+
+  @override
+  final String helpText;
+
+  @override
+  String get cliName => snakeCase(name);
 }
 
-String flutterProjectTypeToString(FlutterProjectType? type) {
-  if (type == null) {
-    return '';
-  }
-  if (type == FlutterProjectType.ffiPlugin) {
-    return 'plugin_ffi';
-  }
-  return getEnumName(type);
-}
-
-FlutterProjectType? stringToProjectType(String value) {
-  FlutterProjectType? result;
-  for (final FlutterProjectType type in FlutterProjectType.values) {
-    if (value == flutterProjectTypeToString(type)) {
-      result = type;
+/// Verifies the expected yaml keys are present in the file.
+bool _validateMetadataMap(YamlMap map, Map<String, Type> validations, Logger logger) {
+  var isValid = true;
+  for (final MapEntry<String, Object> entry in validations.entries) {
+    if (!map.keys.contains(entry.key)) {
+      isValid = false;
+      logger.printTrace('The key `${entry.key}` was not found');
+      break;
+    }
+    final Object? metadataValue = map[entry.key];
+    if (metadataValue.runtimeType != entry.value) {
+      isValid = false;
+      logger.printTrace(
+        'The value of key `${entry.key}` in .metadata was expected to be ${entry.value} but was ${metadataValue.runtimeType}',
+      );
       break;
     }
   }
-  return result;
+  return isValid;
 }
-
-  /// Verifies the expected yaml keys are present in the file.
-  bool _validateMetadataMap(YamlMap map, Map<String, Type> validations, Logger logger) {
-    bool isValid = true;
-    for (final MapEntry<String, Object> entry in validations.entries) {
-      if (!map.keys.contains(entry.key)) {
-        isValid = false;
-        logger.printTrace('The key `${entry.key}` was not found');
-        break;
-      }
-      final Object? metadataValue = map[entry.key];
-      if (metadataValue.runtimeType != entry.value) {
-        isValid = false;
-        logger.printTrace('The value of key `${entry.key}` in .metadata was expected to be ${entry.value} but was ${metadataValue.runtimeType}');
-        break;
-      }
-    }
-    return isValid;
-  }
 
 /// A wrapper around the `.metadata` file.
 class FlutterProjectMetadata {
   /// Creates a MigrateConfig by parsing an existing .migrate_config yaml file.
-  FlutterProjectMetadata(File file, Logger logger) : _metadataFile = file,
-                                                     _logger = logger,
-                                                     migrateConfig = MigrateConfig() {
-    if (!_metadataFile.existsSync()) {
-      _logger.printTrace('No .metadata file found at ${_metadataFile.path}.');
+  FlutterProjectMetadata(this.file, Logger logger)
+    : _logger = logger,
+      migrateConfig = MigrateConfig() {
+    if (!file.existsSync()) {
+      _logger.printTrace('No .metadata file found at ${file.path}.');
       // Create a default empty metadata.
       return;
     }
     Object? yamlRoot;
     try {
-      yamlRoot = loadYaml(_metadataFile.readAsStringSync());
+      yamlRoot = loadYaml(file.readAsStringSync());
     } on YamlException {
       // Handled in _validate below.
     }
     if (yamlRoot is! YamlMap) {
-      _logger.printTrace('.metadata file at ${_metadataFile.path} was empty or malformed.');
+      _logger.printTrace('.metadata file at ${file.path} was empty or malformed.');
       return;
     }
     if (_validateMetadataMap(yamlRoot, <String, Type>{'version': YamlMap}, _logger)) {
       final Object? versionYamlMap = yamlRoot['version'];
-      if (versionYamlMap is YamlMap && _validateMetadataMap(versionYamlMap, <String, Type>{
+      if (versionYamlMap is YamlMap &&
+          _validateMetadataMap(versionYamlMap, <String, Type>{
             'revision': String,
             'channel': String,
           }, _logger)) {
@@ -101,7 +192,13 @@ class FlutterProjectMetadata {
       }
     }
     if (_validateMetadataMap(yamlRoot, <String, Type>{'project_type': String}, _logger)) {
-      _projectType = stringToProjectType(yamlRoot['project_type'] as String);
+      final ParsedFlutterTemplateType? templateType = ParsedFlutterTemplateType.fromCliName(
+        yamlRoot['project_type'] as String,
+      );
+      _projectType = switch (templateType) {
+        RemovedFlutterTemplateType() || null => null,
+        FlutterTemplateType() => templateType,
+      };
     }
     final Object? migrationYaml = yamlRoot['migration'];
     if (migrationYaml is YamlMap) {
@@ -109,22 +206,18 @@ class FlutterProjectMetadata {
     }
   }
 
-  /// Creates a MigrateConfig by explicitly providing all values.
+  /// Creates a FlutterProjectMetadata by explicitly providing all values.
   FlutterProjectMetadata.explicit({
-    required File file,
-    required String? versionRevision,
-    required String? versionChannel,
-    required FlutterProjectType? projectType,
+    required this.file,
+    required this._versionRevision,
+    required this._versionChannel,
+    required this._projectType,
     required this.migrateConfig,
-    required Logger logger,
-  }) : _logger = logger,
-       _versionChannel = versionChannel,
-       _versionRevision = versionRevision,
-       _projectType = projectType,
-       _metadataFile = file;
+    required this._logger,
+  });
 
   /// The name of the config file.
-  static const String kFileName = '.metadata';
+  static const kFileName = '.metadata';
 
   String? _versionRevision;
   String? get versionRevision => _versionRevision;
@@ -132,42 +225,46 @@ class FlutterProjectMetadata {
   String? _versionChannel;
   String? get versionChannel => _versionChannel;
 
-  FlutterProjectType? _projectType;
-  FlutterProjectType? get projectType => _projectType;
+  ParsedFlutterTemplateType? _projectType;
+  ParsedFlutterTemplateType? get projectType => _projectType;
 
   /// Metadata and configuration for the migrate command.
   MigrateConfig migrateConfig;
 
   final Logger _logger;
 
-  final File _metadataFile;
+  final File file;
 
   /// Writes the .migrate_config file in the provided project directory's platform subdirectory.
   ///
   /// We write the file manually instead of with a template because this
   /// needs to be able to write the .migrate_config file into legacy apps.
   void writeFile({File? outputFile}) {
-    outputFile = outputFile ?? _metadataFile;
+    outputFile = outputFile ?? file;
     outputFile
       ..createSync(recursive: true)
-      ..writeAsStringSync('''
+      ..writeAsStringSync(toString(), flush: true);
+  }
+
+  @override
+  String toString() {
+    return '''
 # This file tracks properties of this Flutter project.
 # Used by Flutter tool to assess capabilities and perform upgrades etc.
 #
-# This file should be version controlled.
+# This file should be version controlled and should not be manually edited.
 
 version:
-  revision: $_versionRevision
-  channel: $_versionChannel
+  revision: ${escapeYamlString(_versionRevision ?? '')}
+  channel: ${escapeYamlString(_versionChannel ?? kUserBranch)}
 
-project_type: ${flutterProjectTypeToString(projectType)}
-${migrateConfig.getOutputFileString()}''',
-    flush: true);
+project_type: ${projectType == null ? '' : projectType!.cliName}
+${migrateConfig.getOutputFileString()}''';
   }
 
   void populate({
     List<SupportedPlatform>? platforms,
-    Directory? projectDirectory,
+    required Directory projectDirectory,
     String? currentRevision,
     String? createRevision,
     bool create = true,
@@ -188,10 +285,7 @@ ${migrateConfig.getOutputFileString()}''',
   /// Finds the fallback revision to use when no base revision is found in the migrate config.
   String getFallbackBaseRevision(Logger logger, FlutterVersion flutterVersion) {
     // Use the .metadata file if it exists.
-    if (versionRevision != null) {
-      return versionRevision!;
-    }
-    return flutterVersion.frameworkRevision;
+    return versionRevision ?? flutterVersion.frameworkRevision;
   }
 }
 
@@ -205,11 +299,11 @@ ${migrateConfig.getOutputFileString()}''',
 class MigrateConfig {
   MigrateConfig({
     Map<SupportedPlatform, MigratePlatformConfig>? platformConfigs,
-    this.unmanagedFiles = _kDefaultUnmanagedFiles
+    this.unmanagedFiles = kDefaultUnmanagedFiles,
   }) : platformConfigs = platformConfigs ?? <SupportedPlatform, MigratePlatformConfig>{};
 
-  /// A mapping of the files that are unmanaged by defult for each platform.
-  static const List<String> _kDefaultUnmanagedFiles = <String>[
+  /// A mapping of the files that are unmanaged by default for each platform.
+  static const kDefaultUnmanagedFiles = <String>[
     'lib/main.dart',
     'ios/Runner.xcodeproj/project.pbxproj',
   ];
@@ -222,30 +316,53 @@ class MigrateConfig {
   /// These files are typically user-owned files that should not be changed.
   List<String> unmanagedFiles;
 
-  bool get isEmpty => platformConfigs.isEmpty && (unmanagedFiles.isEmpty || unmanagedFiles == _kDefaultUnmanagedFiles);
+  bool get isEmpty =>
+      platformConfigs.isEmpty &&
+      (unmanagedFiles.isEmpty || unmanagedFiles == kDefaultUnmanagedFiles);
 
   /// Parses the project for all supported platforms and populates the [MigrateConfig]
   /// to reflect the project.
+  ///
+  /// Platforms listed in [platforms] are the ones (re)generated by the current
+  /// operation. When a platform is already tracked and [create] is true, its
+  /// entry is overwritten with the current revisions instead of keeping stale
+  /// ones or adding a duplicate entry.
   void populate({
     List<SupportedPlatform>? platforms,
-    Directory? projectDirectory,
+    required Directory projectDirectory,
     String? currentRevision,
     String? createRevision,
     bool create = true,
     bool update = true,
     required Logger logger,
   }) {
-    final FlutterProject flutterProject = projectDirectory == null ? FlutterProject.current() : FlutterProject.fromDirectory(projectDirectory);
+    final FlutterProject flutterProject = FlutterProject.fromDirectory(
+      projectDirectory,
+      logger: logger,
+    );
     platforms ??= flutterProject.getSupportedPlatforms(includeRoot: true);
 
     for (final SupportedPlatform platform in platforms) {
       if (platformConfigs.containsKey(platform)) {
-        if (update) {
+        if (create) {
+          // The platform is being (re)created by this run: overwrite its
+          // entry so the recorded revisions reflect this run. Creating the
+          // same platform twice must not produce a duplicate entry.
+          platformConfigs[platform] = MigratePlatformConfig(
+            platform: platform,
+            createRevision: createRevision,
+            baseRevision: currentRevision,
+          );
+        } else if (update) {
           platformConfigs[platform]!.baseRevision = currentRevision;
         }
       } else {
         if (create) {
-          platformConfigs[platform] = MigratePlatformConfig(createRevision: createRevision, baseRevision: currentRevision);
+          platformConfigs[platform] = MigratePlatformConfig(
+            platform: platform,
+            createRevision: createRevision,
+            baseRevision: currentRevision,
+          );
         }
       }
     }
@@ -253,17 +370,21 @@ class MigrateConfig {
 
   /// Returns the string that should be written to the .metadata file.
   String getOutputFileString() {
-    String unmanagedFilesString = '';
+    var unmanagedFilesString = '';
     for (final String path in unmanagedFiles) {
       unmanagedFilesString += "\n    - '$path'";
     }
 
-    String platformsString = '';
-    for (final MapEntry<SupportedPlatform, MigratePlatformConfig> entry in platformConfigs.entries) {
-      platformsString += '\n    - platform: ${entry.key.toString().split('.').last}\n      create_revision: ${entry.value.createRevision == null ? 'null' : "${entry.value.createRevision}"}\n      base_revision: ${entry.value.baseRevision == null ? 'null' : "${entry.value.baseRevision}"}';
+    var platformsString = '';
+    for (final MapEntry<SupportedPlatform, MigratePlatformConfig> entry
+        in platformConfigs.entries) {
+      platformsString +=
+          '\n    - platform: ${entry.key.toString().split('.').last}\n      create_revision: ${entry.value.createRevision == null ? 'null' : "${entry.value.createRevision}"}\n      base_revision: ${entry.value.baseRevision == null ? 'null' : "${entry.value.baseRevision}"}';
     }
 
-    return isEmpty ? '' : '''
+    return isEmpty
+        ? ''
+        : '''
 
 # Tracks metadata for the flutter migrate command
 migration:
@@ -286,14 +407,16 @@ migration:
       if (platformsYaml is YamlList && platformsYaml.isNotEmpty) {
         for (final YamlMap platformYamlMap in platformsYaml.whereType<YamlMap>()) {
           if (_validateMetadataMap(platformYamlMap, <String, Type>{
-                'platform': String,
-                'create_revision': String,
-                'base_revision': String,
-              }, logger)) {
-            final SupportedPlatform platformString = SupportedPlatform.values.firstWhere(
-              (SupportedPlatform val) => val.toString() == 'SupportedPlatform.${platformYamlMap['platform'] as String}'
+            'platform': String,
+            'create_revision': String,
+            'base_revision': String,
+          }, logger)) {
+            final SupportedPlatform platformValue = SupportedPlatform.values.firstWhere(
+              (SupportedPlatform val) =>
+                  val.toString() == 'SupportedPlatform.${platformYamlMap['platform'] as String}',
             );
-            platformConfigs[platformString] = MigratePlatformConfig(
+            platformConfigs[platformValue] = MigratePlatformConfig(
+              platform: platformValue,
               createRevision: platformYamlMap['create_revision'] as String?,
               baseRevision: platformYamlMap['base_revision'] as String?,
             );
@@ -315,7 +438,10 @@ migration:
 
 /// Holds the revisions for a single platform for use by the flutter migrate command.
 class MigratePlatformConfig {
-  MigratePlatformConfig({this.createRevision, this.baseRevision});
+  MigratePlatformConfig({required this.platform, this.createRevision, this.baseRevision});
+
+  /// The platform this config describes.
+  SupportedPlatform platform;
 
   /// The Flutter SDK revision this platform was created by.
   ///
@@ -326,4 +452,10 @@ class MigratePlatformConfig {
   ///
   /// Null if the project was never migrated or the revision is unknown.
   String? baseRevision;
+
+  bool equals(MigratePlatformConfig other) {
+    return platform == other.platform &&
+        createRevision == other.createRevision &&
+        baseRevision == other.baseRevision;
+  }
 }

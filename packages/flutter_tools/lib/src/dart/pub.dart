@@ -2,38 +2,50 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+/// @docImport '../localizations/gen_l10n.dart';
+library;
+
 import 'dart:async';
 
-import 'package:package_config/package_config.dart';
+import 'package:meta/meta.dart';
 import 'package:process/process.dart';
 
 import '../base/bot_detector.dart';
 import '../base/common.dart';
-import '../base/context.dart';
 import '../base/file_system.dart';
 import '../base/io.dart' as io;
+import '../base/io.dart';
 import '../base/logger.dart';
 import '../base/platform.dart';
 import '../base/process.dart';
 import '../cache.dart';
+import '../context/tool_context.dart';
 import '../convert.dart';
-import '../dart/package_map.dart';
-import '../reporting/reporting.dart';
-
-/// The [Pub] instance.
-Pub get pub => context.get<Pub>()!;
+import '../features.dart';
+import '../git.dart';
+import '../project.dart';
+import '../version.dart';
+import 'package_map.dart';
 
 /// The console environment key used by the pub tool.
-const String _kPubEnvironmentKey = 'PUB_ENVIRONMENT';
+const _kPubEnvironmentKey = 'PUB_ENVIRONMENT';
 
 /// The console environment key used by the pub tool to find the cache directory.
-const String _kPubCacheEnvironmentKey = 'PUB_CACHE';
-
-/// The UNAVAILABLE exit code returned by the pub tool.
-/// (see https://github.com/dart-lang/pub/blob/master/lib/src/exit_codes.dart)
-const int _kPubExitCodeUnavailable = 69;
+const _kPubCacheEnvironmentKey = 'PUB_CACHE';
 
 typedef MessageFilter = String? Function(String message);
+
+bool _tryDeleteDirectory(Directory directory, Logger logger) {
+  try {
+    if (directory.existsSync()) {
+      directory.deleteSync(recursive: true);
+    }
+  } on FileSystemException {
+    logger.printWarning('Failed to delete directory at: ${directory.path}');
+    return false;
+  }
+  return true;
+}
 
 /// Represents Flutter-specific data that is added to the `PUB_ENVIRONMENT`
 /// environment variable and allows understanding the type of requests made to
@@ -44,8 +56,7 @@ class PubContext {
   PubContext._(this._values) {
     for (final String item in _values) {
       if (!_validContext.hasMatch(item)) {
-        throw ArgumentError.value(
-          _values, 'value', 'Must match RegExp ${_validContext.pattern}');
+        throw ArgumentError.value(_values, 'value', 'Must match RegExp ${_validContext.pattern}');
       }
     }
   }
@@ -53,42 +64,105 @@ class PubContext {
   static PubContext getVerifyContext(String commandName) =>
       PubContext._(<String>['verify', commandName.replaceAll('-', '_')]);
 
-  static final PubContext create = PubContext._(<String>['create']);
-  static final PubContext createPackage = PubContext._(<String>['create_pkg']);
-  static final PubContext createPlugin = PubContext._(<String>['create_plugin']);
-  static final PubContext interactive = PubContext._(<String>['interactive']);
-  static final PubContext pubGet = PubContext._(<String>['get']);
-  static final PubContext pubUpgrade = PubContext._(<String>['upgrade']);
-  static final PubContext pubForward = PubContext._(<String>['forward']);
-  static final PubContext runTest = PubContext._(<String>['run_test']);
-  static final PubContext flutterTests = PubContext._(<String>['flutter_tests']);
-  static final PubContext updatePackages = PubContext._(<String>['update_packages']);
+  static final create = PubContext._(<String>['create']);
+  static final createPackage = PubContext._(<String>['create_pkg']);
+  static final createPlugin = PubContext._(<String>['create_plugin']);
+  static final interactive = PubContext._(<String>['interactive']);
+  static final pubGet = PubContext._(<String>['get']);
+  static final pubUpgrade = PubContext._(<String>['upgrade']);
+  static final pubAdd = PubContext._(<String>['add']);
+  static final pubRemove = PubContext._(<String>['remove']);
+  static final pubForward = PubContext._(<String>['forward']);
+  static final pubPassThrough = PubContext._(<String>['passthrough']);
+  static final runTest = PubContext._(<String>['run_test']);
+  static final flutterTests = PubContext._(<String>['flutter_tests']);
+  static final updatePackages = PubContext._(<String>['update_packages']);
 
   final List<String> _values;
 
-  static final RegExp _validContext = RegExp('[a-z][a-z_]*[a-z]');
+  static final _validContext = RegExp('[a-z][a-z_]*[a-z]');
 
   @override
   String toString() => 'PubContext: ${_values.join(':')}';
 
-  String toAnalyticsString()  {
+  String toAnalyticsString() {
     return _values.map((String s) => s.replaceAll('_', '-')).toList().join('-');
   }
+}
+
+/// Describes the amount of output that should get printed from a `pub` command.
+enum PubOutputMode {
+  /// No normal output should be printed.
+  ///
+  /// If the command were to fail, failures are still printed.
+  failuresOnly,
+
+  /// The complete output should be printed; this is typically the default.
+  all,
+
+  /// Only summary information should be printed.
+  summaryOnly,
 }
 
 /// A handle for interacting with the pub tool.
 abstract class Pub {
   /// Create a default [Pub] instance.
-  factory Pub({
-    required FileSystem fileSystem,
-    required Logger logger,
-    required ProcessManager processManager,
-    required Platform platform,
-    required BotDetector botDetector,
-    required Usage usage,
-  }) = _DefaultPub;
+  factory Pub({required FeatureFlags featureFlags, required ToolContext toolContext}) {
+    final ToolContext(
+      :BotDetector botDetector,
+      :Cache cache,
+      fs: FileSystem fileSystem,
+      :Logger logger,
+      :Platform platform,
+      :ProcessManager processManager,
+    ) = toolContext;
+    return _DefaultPub(
+      botDetector: botDetector,
+      cache: cache,
+      fileSystem: fileSystem,
+      flutterRoot: cache.flutterRoot,
+      isOmitLegacyVersionFileEnabled: () => featureFlags.isOmitLegacyVersionFileEnabled,
+      logger: logger,
+      platform: platform,
+      processManager: processManager,
+    );
+  }
 
-  /// Runs `pub get`.
+  /// Create a [Pub] instance for testing.
+  @visibleForTesting
+  factory Pub.test({
+    required BotDetector botDetector,
+    required FileSystem fileSystem,
+    required String flutterRoot,
+    required Logger logger,
+    required Platform platform,
+    required ProcessManager processManager,
+    required Stdio stdio,
+    Cache? cache,
+    bool Function()? isOmitLegacyVersionFileEnabled,
+  }) {
+    return _DefaultPub.test(
+      botDetector: botDetector,
+      cache:
+          cache ??
+          Cache.test(
+            fileSystem: fileSystem,
+            logger: logger,
+            platform: platform,
+            processManager: processManager,
+          ),
+      fileSystem: fileSystem,
+      flutterRoot: flutterRoot,
+      isOmitLegacyVersionFileEnabled:
+          isOmitLegacyVersionFileEnabled ?? () => omitLegacyVersionFile.master.enabledByDefault,
+      logger: logger,
+      platform: platform,
+      processManager: processManager,
+      stdio: stdio,
+    );
+  }
+
+  /// Runs `pub get` for [project].
   ///
   /// [context] provides extra information to package server requests to
   /// understand usage.
@@ -96,17 +170,25 @@ abstract class Pub {
   /// If [shouldSkipThirdPartyGenerator] is true, the overall pub get will be
   /// skipped if the package config file has a "generator" other than "pub".
   /// Defaults to true.
+  ///
+  /// [outputMode] determines how detailed the output from `pub get` will be.
+  /// If [PubOutputMode.all] is used, `pub get` will print its typical output
+  /// which includes information about all changed dependencies. If
+  /// [PubOutputMode.summaryOnly] is used, only summary information will be printed.
+  /// This is useful for cases where the user is typically not interested in
+  /// what dependencies were changed, such as when running `flutter create`.
+  ///
+  /// Will also resolve dependencies in the example folder if present.
   Future<void> get({
     required PubContext context,
-    String? directory,
-    bool skipIfAbsent = false,
-    bool upgrade = false,
-    bool offline = false,
-    bool generateSyntheticPackage = false,
-    String? flutterRootOverride,
+    required FlutterProject project,
     bool checkUpToDate = false,
+    bool enforceLockfile = false,
+    String? flutterRootOverride,
+    bool offline = false,
+    PubOutputMode outputMode = PubOutputMode.all,
     bool shouldSkipThirdPartyGenerator = true,
-    bool printProgress = true,
+    bool upgrade = false,
   });
 
   /// Runs pub in 'batch' mode.
@@ -115,9 +197,8 @@ abstract class Pub {
   /// the corresponding stream of this process, optionally applying filtering.
   /// The pub process will not receive anything on its stdin stream.
   ///
-  /// The `--trace` argument is passed to `pub` (by mutating the provided
-  /// `arguments` list) when `showTraceForErrors` is true, and when `showTraceForErrors`
-  /// is null/unset, and `isRunningOnBot` is true.
+  /// The `--trace` argument is passed to `pub` when `showTraceForErrors`
+  /// `isRunningOnBot` is true.
   ///
   /// [context] provides extra information to package server requests to
   /// understand usage.
@@ -127,175 +208,371 @@ abstract class Pub {
     String? directory,
     MessageFilter? filter,
     String failureMessage = 'pub failed',
-    required bool retry,
-    bool? showTraceForErrors,
   });
 
   /// Runs pub in 'interactive' mode.
   ///
-  /// directly piping the stdin stream of this process to that of pub, and the
-  /// stdout/stderr stream of pub to the corresponding streams of this process.
+  /// This will run the pub process with StdioInherited (unless `stdio` is set
+  /// for testing).
+  ///
+  /// The pub process will be run in current working directory, so `--directory`
+  /// should be passed appropriately in [arguments]. This ensures output from
+  /// pub will refer to relative paths correctly.
+  ///
+  /// [touchesPackageConfig] should be true if this is a command expected to
+  /// create a new `.dart_tool/package_config.json` file.
   Future<void> interactively(
     List<String> arguments, {
-    String? directory,
-    required io.Stdio stdio,
+    required String command,
+    required PubContext context,
+    PubOutputMode outputMode = PubOutputMode.all,
+    FlutterProject? project,
     bool touchesPackageConfig = false,
-    bool generateSyntheticPackage = false,
   });
 }
 
 class _DefaultPub implements Pub {
   _DefaultPub({
-    required FileSystem fileSystem,
+    required this._botDetector,
+    required this._cache,
+    required this._fileSystem,
+    required this._flutterRoot,
+    required this._isOmitLegacyVersionFileEnabled,
     required Logger logger,
-    required ProcessManager processManager,
     required Platform platform,
-    required BotDetector botDetector,
-    required Usage usage,
-  }) : _fileSystem = fileSystem,
-       _logger = logger,
+    required ProcessManager processManager,
+  }) : _logger = logger,
        _platform = platform,
-       _botDetector = botDetector,
-       _usage = usage,
-       _processUtils = ProcessUtils(
-         logger: logger,
-         processManager: processManager,
-       ),
-       _processManager = processManager;
+       _processManager = processManager,
+       _processUtils = ProcessUtils(logger: logger, processManager: processManager),
+       _stdio = null {
+    _git = Git(currentPlatform: platform, runProcessWith: _processUtils);
+  }
+
+  @visibleForTesting
+  _DefaultPub.test({
+    required this._botDetector,
+    required this._cache,
+    required this._fileSystem,
+    required this._flutterRoot,
+    required this._isOmitLegacyVersionFileEnabled,
+    required Logger logger,
+    required Platform platform,
+    required ProcessManager processManager,
+    required this._stdio,
+  }) : _logger = logger,
+       _platform = platform,
+       _processManager = processManager,
+       _processUtils = ProcessUtils(logger: logger, processManager: processManager) {
+    _git = Git(currentPlatform: platform, runProcessWith: _processUtils);
+  }
 
   final FileSystem _fileSystem;
   final Logger _logger;
   final ProcessUtils _processUtils;
   final Platform _platform;
   final BotDetector _botDetector;
-  final Usage _usage;
+  final Cache _cache;
+  final bool Function() _isOmitLegacyVersionFileEnabled;
   final ProcessManager _processManager;
+  final Stdio? _stdio;
+  final String _flutterRoot;
+  late final Git _git;
 
   @override
   Future<void> get({
     required PubContext context,
-    String? directory,
-    bool skipIfAbsent = false,
-    bool upgrade = false,
-    bool offline = false,
-    bool generateSyntheticPackage = false,
-    String? flutterRootOverride,
+    required FlutterProject project,
     bool checkUpToDate = false,
+    bool enforceLockfile = false,
+    String? flutterRootOverride,
+    bool offline = false,
+    PubOutputMode outputMode = PubOutputMode.all,
     bool shouldSkipThirdPartyGenerator = true,
-    bool printProgress = true,
+    bool upgrade = false,
   }) async {
-    directory ??= _fileSystem.currentDirectory.path;
-    final File packageConfigFile = _fileSystem.file(
-      _fileSystem.path.join(directory, '.dart_tool', 'package_config.json'));
-    final Directory generatedDirectory = _fileSystem.directory(
-      _fileSystem.path.join(directory, '.dart_tool', 'flutter_gen'));
-    final File lastVersion = _fileSystem.file(
-      _fileSystem.path.join(directory, '.dart_tool', 'version'));
-    final File currentVersion = _fileSystem.file(
-      _fileSystem.path.join(Cache.flutterRoot!, 'version'));
-    final File pubspecYaml = _fileSystem.file(
-      _fileSystem.path.join(directory, 'pubspec.yaml'));
-    final File pubLockFile = _fileSystem.file(
-      _fileSystem.path.join(directory, 'pubspec.lock')
-    );
+    final String directory = project.directory.path;
 
-    if (shouldSkipThirdPartyGenerator && packageConfigFile.existsSync()) {
-      Map<String, Object?> packageConfigMap;
+    // Here we use pub's private helper file to locate the package_config.
+    // In pub workspaces pub will generate a `.dart_tool/pub/workspace_ref.json`
+    // inside each workspace-package that refers to the workspace root where
+    // .dart_tool/package_config.json is located.
+    //
+    // By checking for this file instead of iterating parent directories until
+    // finding .dart_tool/package_config.json we will not mistakenly find a
+    // package_config.json from outside the workspace.
+    //
+    // TODO(sigurdm): avoid relying on pubs implementation details somehow?
+    final File workspaceRefFile = project.dartTool
+        .childDirectory('pub')
+        .childFile('workspace_ref.json');
+    final File packageConfigFile;
+    if (workspaceRefFile.existsSync()) {
+      Object? decoded;
       try {
-        packageConfigMap = jsonDecode(
-          packageConfigFile.readAsStringSync(),
-        ) as Map<String, Object?>;
-      } on FormatException {
-        packageConfigMap = <String, Object?>{};
+        decoded = jsonDecode(workspaceRefFile.readAsStringSync());
+      } on Exception {
+        // Fall through to default.
+      }
+      switch (decoded) {
+        case {'workspaceRoot': final String workspaceRoot}:
+          packageConfigFile = _fileSystem.file(
+            _fileSystem.path.join(
+              workspaceRefFile.parent.path,
+              workspaceRoot,
+              '.dart_tool',
+              'package_config.json',
+            ),
+          );
+        default:
+          // The workspace_ref.json file was malformed. Attempt to load the
+          // regular .dart_tool/package_config.json
+          //
+          // Most likely this doesn't exist, and we will get a new pub
+          // resolution.
+          //
+          // Alternatively this is a stray file somehow, and it can be ignored.
+          packageConfigFile = project.dartTool.childFile('package_config.json');
+      }
+    } else {
+      packageConfigFile = project.dartTool.childFile('package_config.json');
+    }
+
+    if (packageConfigFile.existsSync()) {
+      final File lastVersion = packageConfigFile.parent.childFile('version');
+      final versionFromFile = FlutterVersion(
+        cache: _cache,
+        flutterRoot: _flutterRoot,
+        fs: _fileSystem,
+        git: _git,
+        isOmitLegacyVersionFileEnabled: _isOmitLegacyVersionFileEnabled,
+        logger: _logger,
+        platform: _platform,
+      );
+
+      if (shouldSkipThirdPartyGenerator) {
+        Map<String, Object?> packageConfigMap;
+        try {
+          packageConfigMap =
+              jsonDecode(packageConfigFile.readAsStringSync()) as Map<String, Object?>;
+        } on FormatException {
+          packageConfigMap = <String, Object?>{};
+        }
+
+        final bool isPackageConfigGeneratedByThirdParty =
+            packageConfigMap.containsKey('generator') && packageConfigMap['generator'] != 'pub';
+
+        if (isPackageConfigGeneratedByThirdParty) {
+          _logger.printTrace('Skipping pub get: generated by third-party.');
+          return;
+        }
       }
 
-      final bool isPackageConfigGeneratedByThirdParty =
-          packageConfigMap.containsKey('generator') &&
-          packageConfigMap['generator'] != 'pub';
+      final bool versionMatch =
+          lastVersion.existsSync() &&
+          lastVersion.readAsStringSync() == versionFromFile.frameworkVersion;
 
-      if (isPackageConfigGeneratedByThirdParty) {
-        _logger.printTrace('Skipping pub get: generated by third-party.');
+      if (checkUpToDate &&
+          versionMatch &&
+          await _checkResolutionUpToDate(directory, context, flutterRootOverride)) {
+        _logger.printTrace('Skipping pub get: resolution up-to-date.');
         return;
       }
     }
 
-    // If the pubspec.yaml is older than the package config file and the last
-    // flutter version used is the same as the current version skip pub get.
-    // This will incorrectly skip pub on the master branch if dependencies
-    // are being added/removed from the flutter framework packages, but this
-    // can be worked around by manually running pub.
-    if (checkUpToDate &&
-        packageConfigFile.existsSync() &&
-        pubLockFile.existsSync() &&
-        pubspecYaml.lastModifiedSync().isBefore(pubLockFile.lastModifiedSync()) &&
-        pubspecYaml.lastModifiedSync().isBefore(packageConfigFile.lastModifiedSync()) &&
-        lastVersion.existsSync() &&
-        lastVersion.readAsStringSync() == currentVersion.readAsStringSync()) {
-      _logger.printTrace('Skipping pub get: version match.');
-      return;
+    final command = upgrade ? 'upgrade' : 'get';
+    final args = <String>[
+      if (_logger.supportsColor) '--color',
+      '--directory',
+      _fileSystem.path.relative(directory),
+      ...<String>[command],
+      if (offline) '--offline',
+      '--example',
+      if (enforceLockfile) '--enforce-lockfile',
+    ];
+    await _runWithStdioInherited(
+      args,
+      command: command,
+      context: context,
+      directory: directory,
+      failureMessage: 'pub $command failed',
+      flutterRootOverride: flutterRootOverride,
+      outputMode: outputMode,
+    );
+    await _updateVersionAndPackageConfig(project);
+  }
+
+  Future<bool> _checkResolutionUpToDate(
+    String directory,
+    PubContext context,
+    String? flutterRootOverride,
+  ) async {
+    final pubCommand = <String>[
+      ..._pubCommand,
+      '--directory',
+      _fileSystem.path.relative(directory),
+      'check-resolution-up-to-date',
+    ];
+    final Map<String, String> pubEnvironment = _createPubEnvironment(
+      context: context,
+      flutterRootOverride: flutterRootOverride,
+    );
+    try {
+      final RunResult result = await _processUtils.run(
+        pubCommand,
+        workingDirectory: _fileSystem.path.current,
+        environment: pubEnvironment,
+      );
+      return result.exitCode == 0;
+    } on io.ProcessException {
+      return false;
+    }
+  }
+
+  /// Runs pub with [arguments] and [ProcessStartMode.inheritStdio] mode.
+  ///
+  /// Uses [ProcessStartMode.normal] and [_stdio] if [Pub.test] constructor
+  /// was used.
+  ///
+  /// Prints the stdout and stderr of the whole run, unless silenced using
+  /// [outputMode].
+  ///
+  /// Sends an analytics event.
+  Future<void> _runWithStdioInherited(
+    List<String> arguments, {
+    required String command,
+    required PubOutputMode outputMode,
+    required PubContext context,
+    required String directory,
+    String failureMessage = 'pub failed',
+    String? flutterRootOverride,
+  }) async {
+    int exitCode;
+
+    final pubCommand = <String>[..._pubCommand, ...arguments];
+    final Map<String, String> pubEnvironment = _createPubEnvironment(
+      context: context,
+      flutterRootOverride: flutterRootOverride,
+      summaryOnly: outputMode == PubOutputMode.summaryOnly,
+    );
+
+    String? pubStderr;
+    try {
+      if (outputMode != PubOutputMode.failuresOnly) {
+        final io.Stdio? stdio = _stdio;
+        if (stdio == null) {
+          // Let pub inherit stdio and output directly to the tool's stdout and
+          // stderr handles.
+          final io.Process process = await _processUtils.start(
+            pubCommand,
+            workingDirectory: _fileSystem.path.current,
+            environment: pubEnvironment,
+            mode: ProcessStartMode.inheritStdio,
+          );
+
+          exitCode = await process.exitCode;
+        } else {
+          // Omit [mode] parameter to send output to [process.stdout] and
+          // [process.stderr].
+          final io.Process process = await _processUtils.start(
+            pubCommand,
+            workingDirectory: _fileSystem.path.current,
+            environment: pubEnvironment,
+          );
+
+          // Direct pub output to [Pub._stdio] for tests.
+          final StreamSubscription<List<int>> stdoutSubscription = process.stdout.listen(
+            stdio.stdout.add,
+          );
+          final StreamSubscription<List<int>> stderrSubscription = process.stderr.listen(
+            stdio.stderr.add,
+          );
+
+          await Future.wait<void>(<Future<void>>[
+            stdoutSubscription.asFuture<void>(),
+            stderrSubscription.asFuture<void>(),
+          ]);
+
+          unawaited(stdoutSubscription.cancel());
+          unawaited(stderrSubscription.cancel());
+
+          exitCode = await process.exitCode;
+        }
+      } else {
+        // Do not try to use [ProcessUtils.start] here, because it requires you
+        // to read all data out of the stdout and stderr streams. If you don't
+        // read the streams, it may appear to work fine on your platform but
+        // will block the tool's process on Windows.
+        // See https://api.dart.dev/stable/dart-io/Process/start.html
+        //
+        // [ProcessUtils.run] will send the output to [result.stdout] and
+        // [result.stderr], which we will ignore.
+        final RunResult result = await _processUtils.run(
+          pubCommand,
+          workingDirectory: _fileSystem.path.current,
+          environment: pubEnvironment,
+        );
+
+        exitCode = result.exitCode;
+        pubStderr = result.stderr;
+      }
+    } on io.ProcessException catch (exception) {
+      final buffer = StringBuffer('${exception.message}\n');
+      final directoryExistsMessage = _fileSystem.directory(directory).existsSync()
+          ? 'exists'
+          : 'does not exist';
+      buffer.writeln('Working directory: "$directory" ($directoryExistsMessage)');
+      buffer.write(_stringifyPubEnv(pubEnvironment));
+      throw io.ProcessException(
+        exception.executable,
+        exception.arguments,
+        buffer.toString(),
+        exception.errorCode,
+      );
     }
 
-    final String command = upgrade ? 'upgrade' : 'get';
-    final Status? status = printProgress ? _logger.startProgress(
-      'Running "flutter pub $command" in ${_fileSystem.path.basename(directory)}...',
-    ) : null;
-    final bool verbose = _logger.isVerbose;
-    final List<String> args = <String>[
-      if (verbose)
-        '--verbose'
-      else
-        '--verbosity=warning',
-      ...<String>[
-        command,
-        '--no-precompile',
-      ],
-      if (offline)
-        '--offline',
-    ];
-    try {
-      await batch(
-        args,
-        context: context,
-        directory: directory,
-        failureMessage: 'pub $command failed',
-        retry: !offline,
-        flutterRootOverride: flutterRootOverride,
-      );
-      status?.stop();
-    // The exception is rethrown, so don't catch only Exceptions.
-    } catch (exception) { // ignore: avoid_catches_without_on_clauses
-      status?.cancel();
-      if (exception is io.ProcessException) {
-        final StringBuffer buffer = StringBuffer(exception.message);
-        buffer.writeln('Working directory: "$directory"');
-        final Map<String, String> env = await _createPubEnvironment(context, flutterRootOverride);
-        if (env.entries.isNotEmpty) {
-          buffer.writeln('pub env: {');
-          for (final MapEntry<String, String> entry in env.entries) {
-            buffer.writeln('  "${entry.key}": "${entry.value}",');
-          }
-          buffer.writeln('}');
-        }
+    final code = exitCode;
 
-        throw io.ProcessException(
-          exception.executable,
-          exception.arguments,
-          buffer.toString(),
-          exception.errorCode,
+    if (code != 0) {
+      final buffer = StringBuffer('$failureMessage\n');
+      buffer.writeln('command: "${pubCommand.join(' ')}"');
+      buffer.write(_stringifyPubEnv(pubEnvironment));
+      buffer.writeln('exit code: $code');
+      _logger.printTrace(buffer.toString());
+
+      // When this is null, but a failure happened, it is assumed that stderr
+      // was already redirected to the process stderr. This handles the corner
+      // case where we otherwise would log nothing. See
+      // https://github.com/flutter/flutter/issues/148569 for details.
+      if (pubStderr != null) {
+        _logger.printError(pubStderr);
+      }
+      if (context == PubContext.updatePackages) {
+        _logger.printWarning(
+          'If the current version was resolved as $kUnknownFrameworkVersion '
+          'and this is a fork of flutter/flutter, you forgot to set the remote '
+          'upstream branch to point to the canonical flutter/flutter: \n\n'
+          '  git remote set-url upstream https://github.com/flutter/flutter.git\n'
+          '\n'
+          'See https://github.com/flutter/flutter/blob/main/docs/contributing/Setting-up-the-Framework-development-environment.md#set-up-your-environment.',
         );
       }
-      rethrow;
+      throwToolExit('Failed to update packages.', exitCode: code);
     }
+  }
 
-    if (!packageConfigFile.existsSync()) {
-      throwToolExit('$directory: pub did not create .dart_tools/package_config.json file.');
+  // For surfacing pub env in crash reporting
+  String _stringifyPubEnv(Map<String, String> map, {String prefix = 'pub env'}) {
+    if (map.isEmpty) {
+      return '';
     }
-    lastVersion.writeAsStringSync(currentVersion.readAsStringSync());
-    await _updatePackageConfig(
-      packageConfigFile,
-      generatedDirectory,
-      generateSyntheticPackage,
-    );
+    final buffer = StringBuffer();
+    buffer.writeln('$prefix: {');
+    for (final MapEntry<String, String> entry in map.entries) {
+      buffer.writeln('  "${entry.key}": "${entry.value}",');
+    }
+    buffer.writeln('}');
+    return buffer.toString();
   }
 
   @override
@@ -305,19 +582,13 @@ class _DefaultPub implements Pub {
     String? directory,
     MessageFilter? filter,
     String failureMessage = 'pub failed',
-    required bool retry,
-    bool? showTraceForErrors,
     String? flutterRootOverride,
   }) async {
-    showTraceForErrors ??= await _botDetector.isRunningOnBot;
+    final bool showTraceForErrors = _botDetector.isRunningOnBot;
 
-    String lastPubMessage = 'no message';
-    bool versionSolvingFailed = false;
+    var lastPubMessage = 'no message';
     String? filterWrapper(String line) {
       lastPubMessage = line;
-      if (line.contains('version solving failed')) {
-        versionSolvingFailed = true;
-      }
       if (filter == null) {
         return line;
       }
@@ -327,121 +598,57 @@ class _DefaultPub implements Pub {
     if (showTraceForErrors) {
       arguments.insert(0, '--trace');
     }
-    int attempts = 0;
-    int duration = 1;
-    int code;
-    while (true) {
-      attempts += 1;
-      code = await _processUtils.stream(
-        _pubCommand(arguments),
-        workingDirectory: directory,
-        mapFunction: filterWrapper, // may set versionSolvingFailed, lastPubMessage
-        environment: await _createPubEnvironment(context, flutterRootOverride),
-      );
-      String? message;
-      if (retry) {
-        if (code == _kPubExitCodeUnavailable) {
-          message = 'server unavailable';
-        }
-      }
-      if (message == null) {
-        break;
-      }
-      versionSolvingFailed = false;
-      _logger.printStatus(
-        '$failureMessage ($message) -- attempting retry $attempts in $duration '
-        'second${ duration == 1 ? "" : "s"}...',
-      );
-      await Future<void>.delayed(Duration(seconds: duration));
-      if (duration < 64) {
-        duration *= 2;
-      }
-    }
-    assert(code != null);
-
-    String result = 'success';
-    if (versionSolvingFailed) {
-      result = 'version-solving-failed';
-    } else if (code != 0) {
-      result = 'failure';
-    }
-    PubResultEvent(
-      context: context.toAnalyticsString(),
-      result: result,
-      usage: _usage,
-    ).send();
+    final Map<String, String> pubEnvironment = _createPubEnvironment(
+      context: context,
+      flutterRootOverride: flutterRootOverride,
+    );
+    final pubCommand = <String>[..._pubCommand, ...arguments];
+    final int code = await _processUtils.stream(
+      pubCommand,
+      workingDirectory: directory,
+      mapFunction: filterWrapper, // may set versionSolvingFailed, lastPubMessage
+      environment: pubEnvironment,
+    );
 
     if (code != 0) {
-      throwToolExit('$failureMessage ($code; $lastPubMessage)', exitCode: code);
+      final buffer = StringBuffer('$failureMessage\n');
+      buffer.writeln('command: "${pubCommand.join(' ')}"');
+      buffer.write(_stringifyPubEnv(pubEnvironment));
+      buffer.writeln('exit code: $code');
+      buffer.writeln('last line of pub output: "${lastPubMessage.trim()}"');
+      throwToolExit(buffer.toString(), exitCode: code);
     }
   }
 
   @override
   Future<void> interactively(
     List<String> arguments, {
-    String? directory,
-    required io.Stdio stdio,
-    bool touchesPackageConfig = false,
+    required String command,
+    required PubContext context,
     bool generateSyntheticPackage = false,
+    PubOutputMode outputMode = PubOutputMode.all,
+    FlutterProject? project,
+    bool touchesPackageConfig = false,
   }) async {
-    // Fully resolved pub or pub.bat is calculated based on current platform.
-    final io.Process process = await _processUtils.start(
-      _pubCommand(arguments),
-      workingDirectory: directory,
-      environment: await _createPubEnvironment(PubContext.interactive),
+    await _runWithStdioInherited(
+      arguments,
+      command: command,
+      directory: _fileSystem.currentDirectory.path,
+      context: context,
+      outputMode: outputMode,
     );
-
-    // Pipe the Flutter tool stdin to the pub stdin.
-    unawaited(process.stdin.addStream(stdio.stdin)
-      // If pub exits unexpectedly with an error, that will be reported below
-      // by the tool exit after the exit code check.
-      .catchError((dynamic err, StackTrace stack) {
-        _logger.printTrace('Echoing stdin to the pub subprocess failed:');
-        _logger.printTrace('$err\n$stack');
-      }
-    ));
-
-    // Pipe the pub stdout and stderr to the tool stdout and stderr.
-    try {
-      await Future.wait<dynamic>(<Future<dynamic>>[
-        stdio.addStdoutStream(process.stdout),
-        stdio.addStderrStream(process.stderr),
-      ]);
-    } on Exception catch (err, stack) {
-      _logger.printTrace('Echoing stdout or stderr from the pub subprocess failed:');
-      _logger.printTrace('$err\n$stack');
-    }
-
-    // Wait for pub to exit.
-    final int code = await process.exitCode;
-    if (code != 0) {
-      throwToolExit('pub finished with exit code $code', exitCode: code);
-    }
-
-    if (touchesPackageConfig) {
-      final String targetDirectory = directory ?? _fileSystem.currentDirectory.path;
-      final File packageConfigFile = _fileSystem.file(
-        _fileSystem.path.join(targetDirectory, '.dart_tool', 'package_config.json'));
-      final Directory generatedDirectory = _fileSystem.directory(
-        _fileSystem.path.join(targetDirectory, '.dart_tool', 'flutter_gen'));
-      final File lastVersion = _fileSystem.file(
-        _fileSystem.path.join(targetDirectory, '.dart_tool', 'version'));
-      final File currentVersion = _fileSystem.file(
-        _fileSystem.path.join(Cache.flutterRoot!, 'version'));
-        lastVersion.writeAsStringSync(currentVersion.readAsStringSync());
-      await _updatePackageConfig(
-        packageConfigFile,
-        generatedDirectory,
-        generateSyntheticPackage,
-      );
+    if (touchesPackageConfig && project != null) {
+      await _updateVersionAndPackageConfig(project);
     }
   }
 
   /// The command used for running pub.
-  List<String> _pubCommand(List<String> arguments) {
+  late final List<String> _pubCommand = _computePubCommand();
+
+  List<String> _computePubCommand() {
     // TODO(zanderso): refactor to use artifacts.
     final String sdkPath = _fileSystem.path.joinAll(<String>[
-      Cache.flutterRoot!,
+      _flutterRoot,
       'bin',
       'cache',
       'dart-sdk',
@@ -452,10 +659,10 @@ class _DefaultPub implements Pub {
       throwToolExit(
         'Your Flutter SDK download may be corrupt or missing permissions to run. '
         'Try re-downloading the Flutter SDK into a directory that has read/write '
-        'permissions for the current user.'
+        'permissions for the current user.',
       );
     }
-    return <String>[sdkPath, '__deprecated_pub', ...arguments];
+    return <String>[sdkPath, 'pub', '--suppress-analytics'];
   }
 
   // Returns the environment value that should be used when running pub.
@@ -464,114 +671,120 @@ class _DefaultPub implements Pub {
   //
   // [context] provides extra information to package server requests to
   // understand usage.
-  Future<String> _getPubEnvironmentValue(PubContext pubContext) async {
+  String _getPubEnvironmentValue(PubContext pubContext) {
     // DO NOT update this function without contacting kevmoo.
     // We have server-side tooling that assumes the values are consistent.
     final String? existing = _platform.environment[_kPubEnvironmentKey];
-    final List<String> values = <String>[
+    final values = <String>[
       if (existing != null && existing.isNotEmpty) existing,
-      if (await _botDetector.isRunningOnBot) 'flutter_bot',
+      if (_botDetector.isRunningOnBot) 'flutter_bot',
       'flutter_cli',
       ...pubContext._values,
     ];
     return values.join(':');
   }
 
-  String? _getRootPubCacheIfAvailable() {
+  /// There are 2 ways to get the pub cache location
+  ///
+  /// 1) Provide the _kPubCacheEnvironmentKey.
+  /// 2) The pub default user-level pub cache.
+  ///
+  /// If we are using 2, check if there are pre-packaged packages in
+  /// $FLUTTER_ROOT/.pub-preload-cache and install them in the user-level cache.
+  String? _getPubCacheIfAvailable() {
     if (_platform.environment.containsKey(_kPubCacheEnvironmentKey)) {
       return _platform.environment[_kPubCacheEnvironmentKey];
     }
-
-    final String cachePath = _fileSystem.path.join(Cache.flutterRoot!, '.pub-cache');
-    if (_fileSystem.directory(cachePath).existsSync()) {
-      _logger.printTrace('Using $cachePath for the pub cache.');
-      return cachePath;
-    }
-
+    _preloadPubCache();
     // Use pub's default location by returning null.
     return null;
+  }
+
+  /// Load any package-files stored in `FLUTTER_ROOT/.pub-preload-cache` into
+  /// the pub cache if it exists.
+  ///
+  /// Deletes the `.pub-preload-cache` directory.
+  void _preloadPubCache() {
+    final Directory flutterRoot = _fileSystem.directory(_flutterRoot);
+    final Directory preloadCacheDir = flutterRoot.childDirectory('.pub-preload-cache');
+    if (preloadCacheDir.existsSync()) {
+      /// We only want to inform about existing caches on first run of a freshly
+      /// downloaded Flutter SDK. Therefore it is conditioned on the existence
+      /// of the .pub-preload-cache dir.
+      // Pass archive names relative to the preload cache directory. Absolute
+      // paths can exceed the Windows command line length limit when FLUTTER_ROOT
+      // is deeply nested. See https://github.com/flutter/flutter/issues/194570.
+      final List<String> cacheFiles = preloadCacheDir
+          .listSync()
+          .map((FileSystemEntity f) => _fileSystem.path.basename(f.path))
+          .where((String path) => path.endsWith('.tar.gz'))
+          .toList();
+      if (cacheFiles.isNotEmpty) {
+        _processManager.runSync(<String>[
+          ..._pubCommand,
+          'cache',
+          'preload',
+          ...cacheFiles,
+        ], workingDirectory: preloadCacheDir.path);
+      }
+      _tryDeleteDirectory(preloadCacheDir, _logger);
+    }
   }
 
   /// The full environment used when running pub.
   ///
   /// [context] provides extra information to package server requests to
   /// understand usage.
-  Future<Map<String, String>> _createPubEnvironment(PubContext context, [ String? flutterRootOverride ]) async {
-    final Map<String, String> environment = <String, String>{
-      'FLUTTER_ROOT': flutterRootOverride ?? Cache.flutterRoot!,
-      _kPubEnvironmentKey: await _getPubEnvironmentValue(context),
+  Map<String, String> _createPubEnvironment({
+    required PubContext context,
+    String? flutterRootOverride,
+    bool? summaryOnly = false,
+  }) {
+    final environment = <String, String>{
+      'FLUTTER_ROOT': flutterRootOverride ?? _flutterRoot,
+      _kPubEnvironmentKey: _getPubEnvironmentValue(context),
+      if (summaryOnly ?? false) 'PUB_SUMMARY_ONLY': '1',
     };
-    final String? pubCache = _getRootPubCacheIfAvailable();
+    final String? pubCache = _getPubCacheIfAvailable();
     if (pubCache != null) {
       environment[_kPubCacheEnvironmentKey] = pubCache;
     }
     return environment;
   }
 
-  /// Update the package configuration file.
+  /// Updates the .dart_tool/version file to be equal to current Flutter
+  /// version.
   ///
-  /// Creates a corresponding `package_config_subset` file that is used by the build
-  /// system to avoid rebuilds caused by an updated pub timestamp.
-  ///
-  /// if [generateSyntheticPackage] is true then insert flutter_gen synthetic
-  /// package into the package configuration. This is used by the l10n localization
-  /// tooling to insert a new reference into the package_config file, allowing the import
-  /// of a package URI that is not specified in the pubspec.yaml
-  ///
-  /// For more information, see:
-  ///   * [generateLocalizations], `in lib/src/localizations/gen_l10n.dart`
-  Future<void> _updatePackageConfig(
-    File packageConfigFile,
-    Directory generatedDirectory,
-    bool generateSyntheticPackage,
-  ) async {
-    final PackageConfig packageConfig = await loadPackageConfigWithLogging(packageConfigFile, logger: _logger);
-
-    packageConfigFile.parent
-      .childFile('package_config_subset')
-      .writeAsStringSync(_computePackageConfigSubset(
-        packageConfig,
-        _fileSystem,
-      ));
-
-    if (!generateSyntheticPackage) {
-      return;
+  /// This should be called after pub invocations that are expected to update
+  /// the packageConfig.
+  Future<void> _updateVersionAndPackageConfig(FlutterProject project) async {
+    final File? packageConfig = findPackageConfigFile(project.directory);
+    if (packageConfig == null) {
+      throwToolExit(
+        '${project.directory}: pub did not create .dart_tools/package_config.json file.',
+      );
     }
-    if (packageConfig.packages.any((Package package) => package.name == 'flutter_gen')) {
-      return;
+    final File lastVersion = _fileSystem.file(
+      _fileSystem.path.join(packageConfig.parent.path, 'version'),
+    );
+    final versionFromFile = FlutterVersion(
+      cache: _cache,
+      flutterRoot: _flutterRoot,
+      fs: _fileSystem,
+      git: _git,
+      isOmitLegacyVersionFileEnabled: _isOmitLegacyVersionFileEnabled,
+      logger: _logger,
+      platform: _platform,
+    );
+    lastVersion.writeAsStringSync(versionFromFile.frameworkVersion);
+
+    if (project.hasExampleApp && project.example.pubspecFile.existsSync()) {
+      final File? examplePackageConfig = findPackageConfigFile(project.example.directory);
+      if (examplePackageConfig == null) {
+        throwToolExit(
+          '${project.directory}: pub did not create example/.dart_tools/package_config.json file.',
+        );
+      }
     }
-
-    // TODO(jonahwillams): Using raw json manipulation here because
-    // savePackageConfig always writes to local io, and it changes absolute
-    // paths to relative on round trip.
-    // See: https://github.com/dart-lang/package_config/issues/99,
-    // and: https://github.com/dart-lang/package_config/issues/100.
-
-    // Because [loadPackageConfigWithLogging] succeeded [packageConfigFile]
-    // we can rely on the file to exist and be correctly formatted.
-    final Map<String, dynamic> jsonContents =
-        json.decode(packageConfigFile.readAsStringSync()) as Map<String, dynamic>;
-
-    (jsonContents['packages'] as List<dynamic>).add(<String, dynamic>{
-      'name': 'flutter_gen',
-      'rootUri': 'flutter_gen',
-      'languageVersion': '2.12',
-    });
-
-    packageConfigFile.writeAsStringSync(json.encode(jsonContents));
-  }
-
-  // Subset the package config file to only the parts that are relevant for
-  // rerunning the dart compiler.
-  String _computePackageConfigSubset(PackageConfig packageConfig, FileSystem fileSystem) {
-    final StringBuffer buffer = StringBuffer();
-    for (final Package package in packageConfig.packages) {
-      buffer.writeln(package.name);
-      buffer.writeln(package.languageVersion);
-      buffer.writeln(package.root);
-      buffer.writeln(package.packageUriRoot);
-    }
-    buffer.writeln(packageConfig.version);
-    return buffer.toString();
   }
 }

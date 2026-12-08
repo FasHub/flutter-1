@@ -4,6 +4,7 @@
 
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'box.dart';
 import 'layer.dart';
@@ -81,33 +82,65 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
     super.alignment,
     super.textDirection,
     super.child,
-    Clip clipBehavior = Clip.hardEdge,
-  }) : assert(vsync != null),
-       assert(duration != null),
-       assert(curve != null),
-       assert(clipBehavior != null),
-       _vsync = vsync,
-       _clipBehavior = clipBehavior {
-    _controller = AnimationController(
-      vsync: vsync,
-      duration: duration,
-      reverseDuration: reverseDuration,
-    )..addListener(() {
-      if (_controller.value != _lastValue) {
-        markNeedsLayout();
-      }
-    });
-    _animation = CurvedAnimation(
-      parent: _controller,
-      curve: curve,
-    );
+    this._clipBehavior = Clip.hardEdge,
+    VoidCallback? onEnd,
+  }) : _vsync = vsync {
+    _controller =
+        AnimationController(vsync: vsync, duration: duration, reverseDuration: reverseDuration)
+          ..addListener(() {
+            // performLayout starts the controller. With a zero duration,
+            // forward() completes and notifies synchronously, before it
+            // returns. The layout in progress reads the new value itself, so
+            // it must not be re-dirtied here.
+            if (_controller.value != _lastValue && !_isForwardingDuringLayout) {
+              markNeedsLayout();
+            }
+          });
+    _animation = CurvedAnimation(parent: _controller, curve: curve);
+    _onEnd = onEnd;
+  }
+
+  /// When asserts are enabled, returns the animation controller that is used
+  /// to drive the resizing.
+  ///
+  /// Otherwise, returns null.
+  ///
+  /// This getter is intended for use in framework unit tests. Applications must
+  /// not depend on its value.
+  @visibleForTesting
+  AnimationController? get debugController {
+    AnimationController? controller;
+    assert(() {
+      controller = _controller;
+      return true;
+    }());
+    return controller;
+  }
+
+  /// When asserts are enabled, returns the animation that drives the resizing.
+  ///
+  /// Otherwise, returns null.
+  ///
+  /// This getter is intended for use in framework unit tests. Applications must
+  /// not depend on its value.
+  @visibleForTesting
+  CurvedAnimation? get debugAnimation {
+    CurvedAnimation? animation;
+    assert(() {
+      animation = _animation;
+      return true;
+    }());
+    return animation;
   }
 
   late final AnimationController _controller;
   late final CurvedAnimation _animation;
+
   final SizeTween _sizeTween = SizeTween();
-  late bool _hasVisualOverflow;
+  bool _hasVisualOverflow = false;
   double? _lastValue;
+  bool _isForwardingDuringLayout = false;
+  bool _hasPendingOnEnd = false;
 
   /// The state this size animation is in.
   ///
@@ -119,7 +152,6 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
   /// The duration of the animation.
   Duration get duration => _controller.duration!;
   set duration(Duration value) {
-    assert(value != null);
     if (value == _controller.duration) {
       return;
     }
@@ -138,7 +170,6 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
   /// The curve of the animation.
   Curve get curve => _animation.curve;
   set curve(Curve value) {
-    assert(value != null);
     if (value == _animation.curve) {
       return;
     }
@@ -147,11 +178,10 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
 
   /// {@macro flutter.material.Material.clipBehavior}
   ///
-  /// Defaults to [Clip.hardEdge], and must not be null.
+  /// Defaults to [Clip.hardEdge].
   Clip get clipBehavior => _clipBehavior;
   Clip _clipBehavior = Clip.hardEdge;
   set clipBehavior(Clip value) {
-    assert(value != null);
     if (value != _clipBehavior) {
       _clipBehavior = value;
       markNeedsPaint();
@@ -169,7 +199,6 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
   TickerProvider get vsync => _vsync;
   TickerProvider _vsync;
   set vsync(TickerProvider value) {
-    assert(value != null);
     if (value == _vsync) {
       return;
     }
@@ -177,25 +206,44 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
     _controller.resync(vsync);
   }
 
+  /// Called every time an animation completes.
+  ///
+  /// This can be useful to trigger additional actions (e.g. another animation)
+  /// at the end of the current animation.
+  VoidCallback? get onEnd => _onEnd;
+  VoidCallback? _onEnd;
+  set onEnd(VoidCallback? value) {
+    if (value == _onEnd) {
+      return;
+    }
+    _onEnd = value;
+  }
+
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
     switch (state) {
       case RenderAnimatedSizeState.start:
-      case RenderAnimatedSizeState.stable:
         break;
+      case RenderAnimatedSizeState.stable:
+        // Resume an animation that a detach interrupted.
+        if (_sizeTween.begin != _sizeTween.end && _controller.value != _controller.upperBound) {
+          markNeedsLayout();
+        }
       case RenderAnimatedSizeState.changed:
       case RenderAnimatedSizeState.unstable:
         // Call markNeedsLayout in case the RenderObject isn't marked dirty
         // already, to resume interrupted resizing animation.
         markNeedsLayout();
-        break;
     }
+    _controller.addStatusListener(_animationStatusListener);
   }
 
   @override
   void detach() {
+    _hasPendingOnEnd = false;
     _controller.stop();
+    _controller.removeStatusListener(_animationStatusListener);
     super.detach();
   }
 
@@ -203,14 +251,17 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
     return _sizeTween.evaluate(_animation);
   }
 
+  late Size _currentSize;
+
   @override
   void performLayout() {
     _lastValue = _controller.value;
     _hasVisualOverflow = false;
     final BoxConstraints constraints = this.constraints;
     if (child == null || constraints.isTight) {
+      _hasPendingOnEnd = false;
       _controller.stop();
-      size = _sizeTween.begin = _sizeTween.end = constraints.smallest;
+      size = _currentSize = _sizeTween.begin = _sizeTween.end = constraints.smallest;
       _state = RenderAnimatedSizeState.start;
       child?.layout(constraints);
       return;
@@ -218,33 +269,33 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
 
     child!.layout(constraints, parentUsesSize: true);
 
-    assert(_state != null);
     switch (_state) {
       case RenderAnimatedSizeState.start:
         _layoutStart();
-        break;
       case RenderAnimatedSizeState.stable:
         _layoutStable();
-        break;
       case RenderAnimatedSizeState.changed:
         _layoutChanged();
-        break;
       case RenderAnimatedSizeState.unstable:
         _layoutUnstable();
-        break;
+    }
+    // With a zero duration, forward() completes before it returns, so there
+    // is no animation left to track the child size against.
+    if (_controller.isCompleted) {
+      _state = RenderAnimatedSizeState.stable;
     }
 
-    size = constraints.constrain(_animatedSize!);
+    size = _currentSize = constraints.constrain(_animatedSize!);
     alignChild();
 
-    if (size.width < _sizeTween.end!.width ||
-        size.height < _sizeTween.end!.height) {
+    if (size.width < _sizeTween.end!.width || size.height < _sizeTween.end!.height) {
       _hasVisualOverflow = true;
     }
   }
 
   @override
-  Size computeDryLayout(BoxConstraints constraints) {
+  @protected
+  Size computeDryLayout(covariant BoxConstraints constraints) {
     if (child == null || constraints.isTight) {
       return constraints.smallest;
     }
@@ -253,23 +304,30 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
     // size without modifying global state. See performLayout for comments
     // explaining the rational behind the implementation.
     final Size childSize = child!.getDryLayout(constraints);
-    assert(_state != null);
+    // performLayout resumes a stopped animation (for example after a detach),
+    // and with a zero duration it completes at once.
+    final bool resumesToEnd = !_controller.isAnimating && _controller.duration == Duration.zero;
     switch (_state) {
       case RenderAnimatedSizeState.start:
         return constraints.constrain(childSize);
       case RenderAnimatedSizeState.stable:
         if (_sizeTween.end != childSize) {
-          return constraints.constrain(size);
-        } else if (_controller.value == _controller.upperBound) {
+          // performLayout restarts the animation, which completes at once
+          // with a zero duration.
+          return constraints.constrain(
+            _controller.duration == Duration.zero ? childSize : _currentSize,
+          );
+        } else if (_controller.value == _controller.upperBound || resumesToEnd) {
           return constraints.constrain(childSize);
         }
-        break;
-      case RenderAnimatedSizeState.unstable:
       case RenderAnimatedSizeState.changed:
+        if (_sizeTween.end != childSize || resumesToEnd) {
+          return constraints.constrain(childSize);
+        }
+      case RenderAnimatedSizeState.unstable:
         if (_sizeTween.end != childSize) {
           return constraints.constrain(childSize);
         }
-        break;
     }
 
     return constraints.constrain(_animatedSize!);
@@ -277,7 +335,16 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
 
   void _restartAnimation() {
     _lastValue = 0.0;
-    _controller.forward(from: 0.0);
+    _forwardDuringLayout(from: 0.0);
+  }
+
+  void _forwardDuringLayout({double? from}) {
+    _isForwardingDuringLayout = true;
+    try {
+      _controller.forward(from: from);
+    } finally {
+      _isForwardingDuringLayout = false;
+    }
   }
 
   /// Laying out the child for the first time.
@@ -304,7 +371,7 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
       // Animation finished. Reset target sizes.
       _sizeTween.begin = _sizeTween.end = debugAdoptSize(child!.size);
     } else if (!_controller.isAnimating) {
-      _controller.forward(); // resume the animation after being detached
+      _forwardDuringLayout(); // resume the animation after being detached
     }
   }
 
@@ -325,7 +392,7 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
       _state = RenderAnimatedSizeState.stable;
       if (!_controller.isAnimating) {
         // Resume the animation after being detached.
-        _controller.forward();
+        _forwardDuringLayout();
       }
     }
   }
@@ -340,8 +407,35 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
       _restartAnimation();
     } else {
       // Child size stabilized.
+      _hasPendingOnEnd = false;
       _controller.stop();
       _state = RenderAnimatedSizeState.stable;
+    }
+  }
+
+  void _animationStatusListener(AnimationStatus status) {
+    if (!status.isCompleted || _onEnd == null) {
+      return;
+    }
+    // onEnd can call setState() or read the size, which is not allowed
+    // during layout.
+    if (_isForwardingDuringLayout) {
+      if (_hasPendingOnEnd) {
+        return;
+      }
+      _hasPendingOnEnd = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!_hasPendingOnEnd) {
+          return;
+        }
+        _hasPendingOnEnd = false;
+        if (attached && _controller.isCompleted) {
+          _onEnd?.call();
+        }
+      }, debugLabel: 'RenderAnimatedSize.onEnd');
+    } else {
+      _hasPendingOnEnd = false;
+      _onEnd?.call();
     }
   }
 
@@ -363,11 +457,43 @@ class RenderAnimatedSize extends RenderAligningShiftedBox {
     }
   }
 
+  @override
+  double? computeDryBaseline(covariant BoxConstraints constraints, TextBaseline baseline) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    final double? result = child.getDryBaseline(constraints, baseline);
+    if (result == null) {
+      return null;
+    }
+    // For RenderAnimatedSize, we need to account for the animated size,
+    // not just the child size, to match the offset calculation in alignChild().
+    final Size childSize = child.getDryLayout(constraints);
+    final Size mySize = getDryLayout(constraints);
+    final Offset offset = resolvedAlignment.alongOffset((mySize - childSize) as Offset);
+    return result + offset.dy;
+  }
+
   final LayerHandle<ClipRectLayer> _clipRectLayer = LayerHandle<ClipRectLayer>();
 
   @override
   void dispose() {
     _clipRectLayer.layer = null;
+    _controller.dispose();
+    _animation.dispose();
     super.dispose();
+  }
+
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) {
+    switch (clipBehavior) {
+      case Clip.none:
+        return null;
+      case Clip.hardEdge:
+      case Clip.antiAlias:
+      case Clip.antiAliasWithSaveLayer:
+        return _hasVisualOverflow ? Offset.zero & size : null;
+    }
   }
 }

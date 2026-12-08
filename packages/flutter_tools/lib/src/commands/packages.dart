@@ -2,52 +2,152 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:args/args.dart';
+import 'dart:collection';
 
+import 'package:args/args.dart';
+import 'package:package_config/package_config.dart';
+import 'package:pool/pool.dart';
+import 'package:process/process.dart';
+import 'package:unified_analytics/unified_analytics.dart';
+
+import '../artifacts.dart';
 import '../base/common.dart';
+import '../base/config.dart';
+import '../base/file_system.dart';
+import '../base/logger.dart';
 import '../base/os.dart';
+import '../base/platform.dart';
+import '../base/utils.dart';
 import '../build_info.dart';
 import '../build_system/build_system.dart';
+import '../build_system/targets/localizations.dart';
 import '../cache.dart';
-import '../dart/generate_synthetic_packages.dart';
+import '../context/tool_context.dart';
+import '../dart/package_map.dart';
 import '../dart/pub.dart';
 import '../flutter_plugins.dart';
-import '../globals.dart' as globals;
+import '../package_graph.dart';
 import '../plugins.dart';
 import '../project.dart';
-import '../reporting/reporting.dart';
 import '../runner/flutter_command.dart';
+import '../version.dart';
 
 class PackagesCommand extends FlutterCommand {
-  PackagesCommand() {
-    addSubcommand(PackagesGetCommand('get', false));
-    addSubcommand(PackagesInteractiveGetCommand('upgrade', "Upgrade the current package's dependencies to latest versions."));
-    addSubcommand(PackagesInteractiveGetCommand('add', 'Add a dependency to pubspec.yaml.'));
-    addSubcommand(PackagesInteractiveGetCommand('remove', 'Removes a dependency from the current package.'));
-    addSubcommand(PackagesTestCommand());
-    addSubcommand(PackagesForwardCommand('publish', 'Publish the current package to pub.dartlang.org', requiresPubspec: true));
-    addSubcommand(PackagesForwardCommand('downgrade', 'Downgrade packages in a Flutter project', requiresPubspec: true));
-    addSubcommand(PackagesForwardCommand('deps', 'Print package dependencies')); // path to package can be specified with --directory argument
-    addSubcommand(PackagesForwardCommand('run', 'Run an executable from a package', requiresPubspec: true));
-    addSubcommand(PackagesForwardCommand('cache', 'Work with the Pub system cache'));
-    addSubcommand(PackagesForwardCommand('version', 'Print Pub version'));
-    addSubcommand(PackagesForwardCommand('uploader', 'Manage uploaders for a package on pub.dev'));
-    addSubcommand(PackagesForwardCommand('login', 'Log into pub.dev.'));
-    addSubcommand(PackagesForwardCommand('logout', 'Log out of pub.dev.'));
-    addSubcommand(PackagesForwardCommand('global', 'Work with Pub global packages'));
-    addSubcommand(PackagesForwardCommand('outdated', 'Analyze dependencies to find which ones can be upgraded', requiresPubspec: true));
-    addSubcommand(PackagesForwardCommand('token', 'Manage authentication tokens for hosted pub repositories.'));
-    addSubcommand(PackagesPassthroughCommand());
+  PackagesCommand({
+    required BuildSystem buildSystem,
+    required ToolContext toolContext,
+    super.verboseHelp,
+  }) : super(toolContext: toolContext) {
+    addSubcommand(
+      PackagesGetCommand(
+        'get',
+        "Get the current package's dependencies.",
+        PubContext.pubGet,
+        buildSystem: buildSystem,
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(
+      PackagesGetCommand(
+        'upgrade',
+        "Upgrade the current package's dependencies to latest versions.",
+        PubContext.pubUpgrade,
+        buildSystem: buildSystem,
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(
+      PackagesGetCommand(
+        'add',
+        'Add a dependency to pubspec.yaml.',
+        PubContext.pubAdd,
+        buildSystem: buildSystem,
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(
+      PackagesGetCommand(
+        'remove',
+        'Removes a dependency from the current package.',
+        PubContext.pubRemove,
+        buildSystem: buildSystem,
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(PackagesTestCommand(toolContext: toolContext));
+    addSubcommand(
+      PackagesForwardCommand(
+        'publish',
+        'Publish the current package to pub.dartlang.org.',
+        toolContext: toolContext,
+        requiresPubspec: true,
+      ),
+    );
+    addSubcommand(
+      PackagesForwardCommand(
+        'downgrade',
+        'Downgrade packages in a Flutter project.',
+        toolContext: toolContext,
+        requiresPubspec: true,
+      ),
+    );
+    addSubcommand(
+      PackagesForwardCommand('deps', 'Print package dependencies.', toolContext: toolContext),
+    ); // path to package can be specified with --directory argument
+    addSubcommand(
+      PackagesForwardCommand(
+        'run',
+        'Run an executable from a package.',
+        toolContext: toolContext,
+        requiresPubspec: true,
+      ),
+    );
+    addSubcommand(
+      PackagesForwardCommand('cache', 'Work with the Pub system cache.', toolContext: toolContext),
+    );
+    addSubcommand(
+      PackagesForwardCommand('version', 'Print Pub version.', toolContext: toolContext),
+    );
+    addSubcommand(
+      PackagesForwardCommand(
+        'uploader',
+        'Manage uploaders for a package on pub.dev.',
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(PackagesForwardCommand('login', 'Log into pub.dev.', toolContext: toolContext));
+    addSubcommand(
+      PackagesForwardCommand('logout', 'Log out of pub.dev.', toolContext: toolContext),
+    );
+    addSubcommand(
+      PackagesForwardCommand('global', 'Work with Pub global packages.', toolContext: toolContext),
+    );
+    addSubcommand(
+      PackagesForwardCommand(
+        'outdated',
+        'Analyze dependencies to find which ones can be upgraded.',
+        toolContext: toolContext,
+        requiresPubspec: true,
+      ),
+    );
+    addSubcommand(
+      PackagesForwardCommand(
+        'token',
+        'Manage authentication tokens for hosted pub repositories.',
+        toolContext: toolContext,
+      ),
+    );
+    addSubcommand(PackagesPassthroughCommand(toolContext: toolContext));
   }
 
   @override
-  final String name = 'pub';
+  final name = 'pub';
 
   @override
   List<String> get aliases => const <String>['packages'];
 
   @override
-  final String description = 'Commands for managing Flutter packages.';
+  final description = 'Commands for managing Flutter packages.';
 
   @override
   String get category => FlutterCommandCategory.project;
@@ -56,137 +156,8 @@ class PackagesCommand extends FlutterCommand {
   Future<FlutterCommandResult> runCommand() async => FlutterCommandResult.fail();
 }
 
-class PackagesGetCommand extends FlutterCommand {
-  PackagesGetCommand(this.name, this.upgrade) {
-    argParser.addFlag('offline',
-      negatable: false,
-      help: 'Use cached packages instead of accessing the network.',
-    );
-  }
-
-  @override
-  final String name;
-
-  final bool upgrade;
-
-  @override
-  String get description {
-    return '${ upgrade ? "Upgrade" : "Get" } packages in a Flutter project.';
-  }
-
-  @override
-  String get invocation {
-    return '${runner!.executableName} pub $name [<target directory>]';
-  }
-
-  /// The pub packages usage values are incorrect since these are calculated/sent
-  /// before pub get completes. This needs to be performed after dependency resolution.
-  @override
-  Future<CustomDimensions> get usageValues async {
-    final ArgResults argumentResults = argResults!;
-    final String? workingDirectory = argumentResults.rest.length == 1 ? argumentResults.rest[0] : null;
-    final String? target = findProjectRoot(globals.fs, workingDirectory);
-    if (target == null) {
-      return const CustomDimensions();
-    }
-
-    int numberPlugins;
-
-    final FlutterProject rootProject = FlutterProject.fromDirectory(globals.fs.directory(target));
-    // Do not send plugin analytics if pub has not run before.
-    final bool hasPlugins = rootProject.flutterPluginsDependenciesFile.existsSync()
-      && rootProject.packageConfigFile.existsSync();
-    if (hasPlugins) {
-      // Do not fail pub get if package config files are invalid before pub has
-      // had a chance to run.
-      final List<Plugin> plugins = await findPlugins(rootProject, throwOnError: false);
-      numberPlugins = plugins.length;
-    } else {
-      numberPlugins = 0;
-    }
-
-    return CustomDimensions(
-      commandPackagesNumberPlugins: numberPlugins,
-      commandPackagesProjectModule: rootProject.isModule,
-      commandPackagesAndroidEmbeddingVersion: rootProject.android.getEmbeddingVersion().toString().split('.').last,
-    );
-  }
-
-  Future<void> _runPubGet(String directory, FlutterProject flutterProject) async {
-    if (flutterProject.manifest.generateSyntheticPackage) {
-      final Environment environment = Environment(
-        artifacts: globals.artifacts!,
-        logger: globals.logger,
-        cacheDir: globals.cache.getRoot(),
-        engineVersion: globals.flutterVersion.engineRevision,
-        fileSystem: globals.fs,
-        flutterRootDir: globals.fs.directory(Cache.flutterRoot),
-        outputDir: globals.fs.directory(getBuildDirectory()),
-        processManager: globals.processManager,
-        platform: globals.platform,
-        projectDir: flutterProject.directory,
-        generateDartPluginRegistry: true,
-      );
-
-      await generateLocalizationsSyntheticPackage(
-        environment: environment,
-        buildSystem: globals.buildSystem,
-      );
-    }
-
-    final Stopwatch pubGetTimer = Stopwatch()..start();
-    try {
-      await pub.get(
-        context: PubContext.pubGet,
-        directory: directory,
-        upgrade: upgrade,
-        shouldSkipThirdPartyGenerator: false,
-        offline: boolArgDeprecated('offline'),
-        generateSyntheticPackage: flutterProject.manifest.generateSyntheticPackage,
-      );
-      pubGetTimer.stop();
-      globals.flutterUsage.sendTiming('pub', 'get', pubGetTimer.elapsed, label: 'success');
-    // Not limiting to catching Exception because the exception is rethrown.
-    } catch (_) { // ignore: avoid_catches_without_on_clauses
-      pubGetTimer.stop();
-      globals.flutterUsage.sendTiming('pub', 'get', pubGetTimer.elapsed, label: 'failure');
-      rethrow;
-    }
-  }
-
-  @override
-  Future<FlutterCommandResult> runCommand() async {
-    final ArgResults argumentResults = argResults!;
-    if (argumentResults.rest.length > 1) {
-      throwToolExit('Too many arguments.\n$usage');
-    }
-
-    final String? workingDirectory = argumentResults.rest.length == 1 ? argumentResults.rest[0] : null;
-    final String? target = findProjectRoot(globals.fs, workingDirectory);
-    if (target == null) {
-      throwToolExit(
-        'Expected to find project root in '
-        '${ workingDirectory ?? "current working directory" }.'
-      );
-    }
-    final FlutterProject rootProject = FlutterProject.fromDirectory(globals.fs.directory(target));
-
-    await _runPubGet(target, rootProject);
-    await rootProject.regeneratePlatformSpecificTooling();
-
-    // Get/upgrade packages in example app as well
-    if (rootProject.hasExampleApp && rootProject.example.pubspecFile.existsSync()) {
-      final FlutterProject exampleProject = rootProject.example;
-      await _runPubGet(exampleProject.directory.path, exampleProject);
-      await exampleProject.regeneratePlatformSpecificTooling();
-    }
-
-    return FlutterCommandResult.success();
-  }
-}
-
 class PackagesTestCommand extends FlutterCommand {
-  PackagesTestCommand() {
+  PackagesTestCommand({required super.toolContext}) {
     requiresPubspecYaml();
   }
 
@@ -196,11 +167,11 @@ class PackagesTestCommand extends FlutterCommand {
   @override
   String get description {
     return 'Run the "test" package.\n'
-           'This is similar to "flutter test", but instead of hosting the tests in the '
-           'flutter environment it hosts the tests in a pure Dart environment. The main '
-           'differences are that the "dart:ui" library is not available and that tests '
-           'run faster. This is helpful for testing libraries that do not depend on any '
-           'packages from the Flutter SDK. It is equivalent to "pub run test".';
+        'This is similar to "flutter test", but instead of hosting the tests in the '
+        'flutter environment it hosts the tests in a pure Dart environment. The main '
+        'differences are that the "dart:ui" library is not available and that tests '
+        'run faster. This is helpful for testing libraries that do not depend on any '
+        'packages from the Flutter SDK. It is equivalent to "dart test".';
   }
 
   @override
@@ -210,17 +181,28 @@ class PackagesTestCommand extends FlutterCommand {
 
   @override
   Future<FlutterCommandResult> runCommand() async {
-    await pub.batch(<String>['run', 'test', ...argResults!.rest], context: PubContext.runTest, retry: false);
+    await runner!.pub.batch(<String>[
+      'run',
+      'test',
+      ...argResults!.rest,
+    ], context: PubContext.runTest);
     return FlutterCommandResult.success();
   }
 }
 
 class PackagesForwardCommand extends FlutterCommand {
-  PackagesForwardCommand(this._commandName, this._description, {bool requiresPubspec = false}) {
+  PackagesForwardCommand(
+    this._commandName,
+    this._description, {
+    required super.toolContext,
+    bool requiresPubspec = false,
+  }) {
     if (requiresPubspec) {
       requiresPubspecYaml();
     }
   }
+
+  PubContext context = PubContext.pubForward;
 
   @override
   ArgParser argParser = ArgParser.allowAnything();
@@ -233,8 +215,8 @@ class PackagesForwardCommand extends FlutterCommand {
 
   @override
   String get description {
-    return '$_description.\n'
-           'This runs the "pub" tool in a Flutter context.';
+    return '$_description\n'
+        'This runs the "pub" tool in a Flutter context.';
   }
 
   @override
@@ -246,12 +228,18 @@ class PackagesForwardCommand extends FlutterCommand {
   Future<FlutterCommandResult> runCommand() async {
     final List<String> subArgs = argResults!.rest.toList()
       ..removeWhere((String arg) => arg == '--');
-    await pub.interactively(<String>[_commandName, ...subArgs], stdio: globals.stdio);
+    await runner!.pub.interactively(
+      <String>[_commandName, ...subArgs],
+      command: _commandName,
+      context: context,
+    );
     return FlutterCommandResult.success();
   }
 }
 
 class PackagesPassthroughCommand extends FlutterCommand {
+  PackagesPassthroughCommand({required super.toolContext});
+
   @override
   ArgParser argParser = ArgParser.allowAnything();
 
@@ -259,39 +247,52 @@ class PackagesPassthroughCommand extends FlutterCommand {
   String get name => 'pub';
 
   @override
-  String get description {
-    return 'Pass the remaining arguments to Dart\'s "pub" tool.\n'
-           'This runs the "pub" tool in a Flutter context.';
-  }
+  final String description =
+      'Pass the remaining arguments to Dart\'s "pub" tool.\n'
+      'This runs the "pub" tool in a Flutter context.';
 
   @override
   String get invocation {
     return '${runner!.executableName} packages pub [<arguments...>]';
   }
 
+  static final PubContext _context = PubContext.pubPassThrough;
+
   @override
   Future<FlutterCommandResult> runCommand() async {
-    await pub.interactively(argResults!.rest, stdio: globals.stdio);
+    await runner!.pub.interactively(argResults!.rest, command: 'pub', context: _context);
     return FlutterCommandResult.success();
   }
 }
 
-class PackagesInteractiveGetCommand extends FlutterCommand {
-  PackagesInteractiveGetCommand(this._commandName, this._description);
+/// Represents the pub sub-commands that makes package-resolutions.
+class PackagesGetCommand extends FlutterCommand with PubAndToolingCommandMixin {
+  PackagesGetCommand(
+    this._commandName,
+    this._description,
+    this._context, {
+    required this._buildSystem,
+    required super.toolContext,
+  });
+
+  final BuildSystem _buildSystem;
 
   @override
   ArgParser argParser = ArgParser.allowAnything();
 
   final String _commandName;
   final String _description;
+  final PubContext _context;
+
+  FlutterProject? _rootProject;
 
   @override
   String get name => _commandName;
 
   @override
   String get description {
-    return '$_description.\n'
-           'This runs the "pub" tool in a Flutter context.';
+    return '$_description\n'
+        'This runs the "pub" tool in a Flutter context.';
   }
 
   @override
@@ -299,60 +300,298 @@ class PackagesInteractiveGetCommand extends FlutterCommand {
     return '${runner!.executableName} pub $_commandName [<arguments...>]';
   }
 
+  /// An [ArgParser] that accepts all options and flags that the
+  ///
+  /// `pub get`
+  /// `pub upgrade`
+  /// `pub downgrade`
+  /// `pub add`
+  /// `pub remove`
+  ///
+  /// commands accept.
+  ArgParser get _permissiveArgParser {
+    final argParser = ArgParser();
+    argParser.addOption('directory', abbr: 'C');
+    argParser.addFlag('offline');
+    argParser.addFlag('dry-run', abbr: 'n');
+    argParser.addFlag('help', abbr: 'h');
+    argParser.addFlag('enforce-lockfile');
+    argParser.addFlag('precompile');
+    argParser.addFlag('major-versions');
+    argParser.addFlag('example', defaultsTo: true);
+    argParser.addOption('sdk');
+    argParser.addOption('path');
+    argParser.addOption('hosted-url');
+    argParser.addOption('git-url');
+    argParser.addOption('git-ref');
+    argParser.addOption('git-path');
+    argParser.addFlag('dev');
+    argParser.addFlag('verbose', abbr: 'v');
+    return argParser;
+  }
+
   @override
   Future<FlutterCommandResult> runCommand() async {
-    List<String> rest = argResults!.rest;
-    final bool isHelp = rest.contains('-h') || rest.contains('--help');
+    final List<String> rest = argResults!.rest;
+    var isHelp = false;
+    var example = true;
+    var exampleWasParsed = false;
+    String? directoryOption;
+    var dryRun = false;
+    try {
+      final ArgResults results = _permissiveArgParser.parse(rest);
+      isHelp = results['help'] as bool;
+      directoryOption = results['directory'] as String?;
+      example = results['example'] as bool;
+      exampleWasParsed = results.wasParsed('example');
+      dryRun = results['dry-run'] as bool;
+    } on ArgParserException {
+      // Let pub give the error message.
+    }
+    final ToolContext(
+      :Artifacts artifacts,
+      :Cache cache,
+      :Config config,
+      :FlutterVersion flutterVersion,
+      :FileSystem fs,
+      :Logger logger,
+      :Platform platform,
+      :ProcessManager processManager,
+      :FlutterProjectFactory projectFactory,
+    ) = toolContext;
+
     String? target;
-    if (rest.length == 1 && (rest.single.contains('/') || rest.single.contains(r'\'))) {
-      // For historical reasons, if there is one argument to the command and it contains
-      // a multiple-component path (i.e. contains a slash) then we use that to determine
-      // to which project we're applying the command.
-      target = findProjectRoot(globals.fs, rest.single);
-      rest = <String>[];
-    } else {
-      target = findProjectRoot(globals.fs);
-    }
+    FlutterProject? rootProject;
 
-    FlutterProject? flutterProject;
     if (!isHelp) {
+      target = findProjectRoot(fs, directoryOption);
       if (target == null) {
-        throwToolExit('Expected to find project root in current working directory.');
+        if (directoryOption == null) {
+          throwToolExit('Expected to find project root in current working directory.');
+        } else {
+          throwToolExit('Expected to find project root in $directoryOption.');
+        }
       }
-      flutterProject = FlutterProject.fromDirectory(globals.fs.directory(target));
 
-      if (flutterProject.manifest.generateSyntheticPackage) {
-        final Environment environment = Environment(
-          artifacts: globals.artifacts!,
-          logger: globals.logger,
-          cacheDir: globals.cache.getRoot(),
-          engineVersion: globals.flutterVersion.engineRevision,
-          fileSystem: globals.fs,
-          flutterRootDir: globals.fs.directory(Cache.flutterRoot),
-          outputDir: globals.fs.directory(getBuildDirectory()),
-          processManager: globals.processManager,
-          platform: globals.platform,
-          projectDir: flutterProject.directory,
-          generateDartPluginRegistry: true,
-        );
-
-        await generateLocalizationsSyntheticPackage(
-          environment: environment,
-          buildSystem: globals.buildSystem,
-        );
-      }
+      rootProject = projectFactory.fromDirectory(fs.directory(target));
+      _rootProject = rootProject;
     }
+    final String? relativeTarget = target == null ? null : fs.path.relative(target);
 
     final List<String> subArgs = rest.toList()..removeWhere((String arg) => arg == '--');
-    await pub.interactively(
-      <String>[name, ...subArgs],
-      directory: target,
-      stdio: globals.stdio,
-      touchesPackageConfig: !isHelp,
-      generateSyntheticPackage: flutterProject?.manifest.generateSyntheticPackage ?? false,
-    );
+    final timer = Stopwatch()..start();
+    try {
+      await runner!.pub.interactively(
+        <String>[
+          name,
+          ...subArgs,
+          // `dart pub get` and friends defaults to `--no-example`.
+          if (!exampleWasParsed && target != null) '--example',
+          if (directoryOption == null && relativeTarget != null) ...<String>[
+            '--directory',
+            relativeTarget,
+          ],
+        ],
+        project: rootProject,
+        context: _context,
+        command: name,
+        touchesPackageConfig: !(isHelp || dryRun),
+      );
+      final Duration elapsedDuration = timer.elapsed;
+      analytics.send(
+        Event.timing(
+          workflow: 'pub',
+          variableName: 'get',
+          elapsedMilliseconds: elapsedDuration.inMilliseconds,
+          label: 'success',
+        ),
+      );
+      // Not limiting to catching Exception because the exception is rethrown.
+    } catch (_) {
+      final Duration elapsedDuration = timer.elapsed;
+      analytics.send(
+        Event.timing(
+          workflow: 'pub',
+          variableName: 'get',
+          elapsedMilliseconds: elapsedDuration.inMilliseconds,
+          label: 'failure',
+        ),
+      );
+      rethrow;
+    }
 
-    await flutterProject?.regeneratePlatformSpecificTooling();
+    if (rootProject != null) {
+      // Walk through all workspace projects,and generate platform specific
+      // tooling if needed.
+      final PackageConfig packageConfig = await loadPackageConfigWithLogging(
+        rootProject.packageConfig,
+        logger: logger,
+      );
+      final PackageGraph graph = PackageGraph.load(rootProject);
+
+      // Build a cache of all pubspec.yaml contents once, keyed by package root
+      // URI. This avoids re-reading the same files for every workspace package
+      // during post-processing.
+      final PubspecCache pubspecCache = await buildPubspecCache(
+        packageConfig,
+        fileSystem: fs,
+        logger: logger,
+      );
+      // Process workspace root packages concurrently, capped to 64 to
+      // saturate I/O without exhausting file descriptors or system resources.
+      await Pool(64).forEach<String, void>(graph.roots, (String workspaceRootName) async {
+        final Package? rootPackage = packageConfig[workspaceRootName];
+        assert(rootPackage != null);
+        final Uri rootUri = rootPackage!.root;
+
+        final FlutterProject project = projectFactory.fromDirectory(fs.directory(rootUri));
+
+        if (project.manifest.generateLocalizations) {
+          final environment = Environment(
+            artifacts: artifacts,
+            logger: logger,
+            cacheDir: cache.getRoot(),
+            engineVersion: flutterVersion.engineRevision,
+            fileSystem: fs,
+            flutterRootDir: fs.directory(cache.flutterRoot),
+            outputDir: fs.directory(getBuildDirectory(config, fs)),
+            processManager: processManager,
+            platform: platform,
+            analytics: analytics,
+            androidSdkBuilder: null,
+            featureFlags: runner!.featureFlags,
+            projectFactory: projectFactory,
+            visualStudio: null,
+            xcode: null,
+            projectDir: project.directory,
+            packageConfigPath: packageConfigPath(),
+            generateDartPluginRegistry: true,
+          );
+          // If localizations were enabled, but we are not using synthetic packages.
+          final BuildResult result = await _buildSystem.build(
+            const GenerateLocalizationsTarget(),
+            environment,
+          );
+          if (result.hasException) {
+            throwToolExit(
+              'Generating synthetic localizations package failed with ${result.exceptions.length} ${pluralize('error', result.exceptions.length)}:'
+              '\n\n'
+              '${result.exceptions.values.map<Object?>((ExceptionMeasurement e) => e.exception).join('\n\n')}',
+            );
+          }
+        }
+
+        // TODO(matanlurey): https://github.com/flutter/flutter/issues/163774.
+        //
+        // `flutter packages get` inherently is neither a debug or release build,
+        // and since a future build (`flutter build apk`) will regenerate tooling
+        // anyway, we assume this is fine.
+        //
+        // It won't be if they do `flutter build --no-pub`, though.
+        const ignoreReleaseModeSinceItsNotABuildAndHopeItWorks = false;
+        // We need to regenerate the platform specific tooling for both the
+        // project itself and example (if present).
+        //
+        // Workspace packages that do not depend on Flutter (such as a pub
+        // workspace root that is a plain Dart package) are skipped, so that a
+        // stray ios/ or android/ directory in one of them is not populated
+        // with Flutter project files.
+        // See https://github.com/flutter/flutter/issues/189550.
+        if (_dependsOnFlutter(graph, workspaceRootName)) {
+          await regeneratePlatformSpecificTooling(
+            project,
+            releaseMode: ignoreReleaseModeSinceItsNotABuildAndHopeItWorks,
+            pubspecCache: pubspecCache,
+            packageGraph: graph,
+            packageConfig: packageConfig,
+          );
+        }
+        if (example && project.hasExampleApp && project.example.pubspecFile.existsSync()) {
+          final FlutterProject exampleProject = project.example;
+          // Skip if the example is already a workspace root — it will be
+          // (or has already been) processed in the main loop, avoiding
+          // double post-processing.
+          if (!graph.roots.contains(exampleProject.manifest.appName)) {
+            await regeneratePlatformSpecificTooling(
+              exampleProject,
+              releaseMode: ignoreReleaseModeSinceItsNotABuildAndHopeItWorks,
+              pubspecCache: pubspecCache,
+              packageGraph: graph,
+              packageConfig: packageConfig,
+            );
+          }
+        }
+      }).drain<void>();
+    }
+
     return FlutterCommandResult.success();
+  }
+
+  /// Whether [packageName] depends on the `flutter` package, directly or
+  /// transitively, according to the resolved package [graph].
+  static bool _dependsOnFlutter(PackageGraph graph, String packageName) {
+    final visited = <String>{};
+    final toVisit = Queue<String>.of(<String>[packageName]);
+    while (toVisit.isNotEmpty) {
+      final String current = toVisit.removeFirst();
+      if (!visited.add(current)) {
+        continue;
+      }
+      if (current == 'flutter') {
+        return true;
+      }
+      final List<String>? dependencies = graph.dependencies[current];
+      if (dependencies != null) {
+        toVisit.addAll(dependencies);
+      }
+    }
+    return false;
+  }
+
+  late final Future<List<Plugin>> _pluginsFound = (() async {
+    final FlutterProject? rootProject = _rootProject;
+    if (rootProject == null) {
+      return <Plugin>[];
+    }
+
+    return findPlugins(rootProject, logger: toolContext.logger, throwOnError: false);
+  })();
+
+  late final String? _androidEmbeddingVersion = _rootProject?.android
+      .getEmbeddingVersion()
+      .toString()
+      .split('.')
+      .last;
+
+  /// The pub packages usage values are incorrect since these are calculated/sent
+  /// before pub get completes. This needs to be performed after dependency resolution.
+  @override
+  Future<Event> unifiedAnalyticsUsageValues(String commandPath) async {
+    final FlutterProject? rootProject = _rootProject;
+    if (rootProject == null) {
+      return Event.commandUsageValues(workflow: commandPath, commandHasTerminal: hasTerminal);
+    }
+
+    final int numberPlugins;
+    // Do not send plugin analytics if pub has not run before.
+    final bool hasPlugins =
+        rootProject.flutterPluginsDependenciesFile.existsSync() &&
+        findPackageConfigFile(rootProject.directory) != null;
+    if (hasPlugins) {
+      // Do not fail pub get if package config files are invalid before pub has
+      // had a chance to run.
+      final List<Plugin> plugins = await _pluginsFound;
+      numberPlugins = plugins.length;
+    } else {
+      numberPlugins = 0;
+    }
+
+    return Event.commandUsageValues(
+      workflow: commandPath,
+      commandHasTerminal: hasTerminal,
+      packagesNumberPlugins: numberPlugins,
+      packagesProjectModule: rootProject.isModule,
+      packagesAndroidEmbeddingVersion: _androidEmbeddingVersion,
+    );
   }
 }

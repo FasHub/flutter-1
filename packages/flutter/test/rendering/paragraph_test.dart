@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'dart:ui' as ui show TextBox, BoxHeightStyle, BoxWidthStyle, Paragraph;
+import 'dart:ui' as ui show BoxHeightStyle, BoxWidthStyle, ClipOp, Paragraph, TextBox;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -11,7 +12,27 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'rendering_tester.dart';
 
-const String _kText = "I polished up that handle so carefullee\nThat now I am the Ruler of the Queen's Navee!";
+const String _kText =
+    "I polished up that handle so carefullee\nThat now I am the Ruler of the Queen's Navee!";
+
+void _applyParentData(List<RenderBox> inlineRenderBoxes, InlineSpan span) {
+  var index = 0;
+  RenderBox? previousBox;
+  span.visitChildren((InlineSpan span) {
+    if (span is! WidgetSpan) {
+      return true;
+    }
+
+    final RenderBox box = inlineRenderBoxes[index];
+    box.parentData = TextParentData()
+      ..span = span
+      ..previousSibling = previousBox;
+    (previousBox?.parentData as TextParentData?)?.nextSibling = box;
+    index += 1;
+    previousBox = box;
+    return true;
+  });
+}
 
 // A subclass of RenderParagraph that returns an empty list in getBoxesForSelection
 // for a given TextSelection.
@@ -76,13 +97,13 @@ void main() {
   TestRenderingFlutterBinding.ensureInitialized();
 
   test('getOffsetForCaret control test', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText),
       textDirection: TextDirection.ltr,
     );
     layout(paragraph);
 
-    const Rect caret = Rect.fromLTWH(0.0, 0.0, 2.0, 20.0);
+    const caret = Rect.fromLTWH(0.0, 0.0, 2.0, 20.0);
 
     final Offset offset5 = paragraph.getOffsetForCaret(const TextPosition(offset: 5), caret);
     expect(offset5.dx, greaterThan(0.0));
@@ -95,18 +116,18 @@ void main() {
   });
 
   test('getFullHeightForCaret control test', () {
-    final RenderParagraph paragraph = RenderParagraph(
-      const TextSpan(text: _kText,style: TextStyle(fontSize: 10.0)),
+    final paragraph = RenderParagraph(
+      const TextSpan(text: _kText, style: TextStyle(fontSize: 10.0)),
       textDirection: TextDirection.ltr,
     );
     layout(paragraph);
 
-    final double height5 = paragraph.getFullHeightForCaret(const TextPosition(offset: 5))!;
+    final double height5 = paragraph.getFullHeightForCaret(const TextPosition(offset: 5));
     expect(height5, equals(10.0));
   });
 
   test('getPositionForOffset control test', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText),
       textDirection: TextDirection.ltr,
     );
@@ -123,7 +144,7 @@ void main() {
   });
 
   test('getBoxesForSelection control test', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText, style: TextStyle(fontSize: 10.0)),
       textDirection: TextDirection.ltr,
     );
@@ -135,19 +156,17 @@ void main() {
 
     expect(boxes.length, equals(1));
 
-    boxes = paragraph.getBoxesForSelection(
-      const TextSelection(baseOffset: 25, extentOffset: 50),
-    );
+    boxes = paragraph.getBoxesForSelection(const TextSelection(baseOffset: 25, extentOffset: 50));
 
     expect(boxes.any((ui.TextBox box) => box.left == 250 && box.top == 0), isTrue);
     expect(boxes.any((ui.TextBox box) => box.right == 100 && box.top == 10), isTrue);
   }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61016
 
   test('getBoxesForSelection test with multiple TextSpans and lines', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
         text: 'First ',
-        style: TextStyle(fontFamily: 'Ahem', fontSize: 10.0),
+        style: TextStyle(fontSize: 10.0),
         children: <InlineSpan>[
           TextSpan(text: 'smallsecond ', style: TextStyle(fontSize: 5.0)),
           TextSpan(text: 'third fourth fifth'),
@@ -174,25 +193,25 @@ void main() {
     // The widths of the boxes should match the calculations above.
     // The heights should all be 10, except for the box for 'smallsecond ',
     // which should have height 5, and be alphabetic baseline-aligned with
-    // 'First '. The Ahem font specifies alphabetic baselines at 0.2em above the
-    // bottom extent, and 0.8em below the top, so the difference in top
-    // alignment becomes (10px * 0.8 - 5px * 0.8) = 4px.
+    // 'First '. The test font specifies alphabetic baselines at 0.25em above
+    // the bottom extent, and 0.75em below the top, so the difference in top
+    // alignment becomes (10px * 0.75 - 5px * 0.75) = 3.75px.
 
     // 'First ':
     expect(boxes[0], const TextBox.fromLTRBD(0.0, 0.0, 60.0, 10.0, TextDirection.ltr));
     // 'smallsecond ' in size 5:
-    expect(boxes[1], const TextBox.fromLTRBD(60.0, 4.0, 120.0, 9.0, TextDirection.ltr));
+    expect(boxes[1], const TextBox.fromLTRBD(60.0, 3.75, 120.0, 8.75, TextDirection.ltr));
     // 'third fourth ':
     expect(boxes[2], const TextBox.fromLTRBD(0.0, 10.0, 130.0, 20.0, TextDirection.ltr));
     // 'fifth':
     expect(boxes[3], const TextBox.fromLTRBD(0.0, 20.0, 50.0, 30.0, TextDirection.ltr));
-  }, skip: !isLinux); // mac typography values can differ https://github.com/flutter/flutter/issues/12357
+  });
 
   test('getBoxesForSelection test with boxHeightStyle and boxWidthStyle set to max', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
         text: 'First ',
-        style: TextStyle(fontFamily: 'Ahem', fontSize: 10.0),
+        style: TextStyle(fontFamily: 'FlutterTest', fontSize: 10.0),
         children: <InlineSpan>[
           TextSpan(text: 'smallsecond ', style: TextStyle(fontSize: 8.0)),
           TextSpan(text: 'third fourth fifth'),
@@ -228,10 +247,10 @@ void main() {
     expect(boxes[3], const TextBox.fromLTRBD(130.0, 10.0, 156.0, 20.0, TextDirection.ltr));
     // 'fifth':
     expect(boxes[4], const TextBox.fromLTRBD(0.0, 20.0, 50.0, 30.0, TextDirection.ltr));
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61016
+  });
 
   test('getWordBoundary control test', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText),
       textDirection: TextDirection.ltr,
     );
@@ -248,21 +267,18 @@ void main() {
   });
 
   test('overflow test', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
-        text: 'This\n' // 4 characters * 10px font size = 40px width on the first line
-              'is a wrapping test. It should wrap at manual newlines, and if softWrap is true, also at spaces.',
-        style: TextStyle(fontFamily: 'Ahem', fontSize: 10.0),
+        text:
+            'This\n' // 4 characters * 10px font size = 40px width on the first line
+            'is a wrapping test. It should wrap at manual newlines, and if softWrap is true, also at spaces.',
+        style: TextStyle(fontSize: 10.0),
       ),
       textDirection: TextDirection.ltr,
       maxLines: 1,
     );
 
-    void relayoutWith({
-      int? maxLines,
-      required bool softWrap,
-      required TextOverflow overflow,
-    }) {
+    void relayoutWith({int? maxLines, required bool softWrap, required TextOverflow overflow}) {
       paragraph
         ..maxLines = maxLines
         ..softWrap = softWrap
@@ -271,7 +287,10 @@ void main() {
     }
 
     // Lay out in a narrow box to force wrapping.
-    layout(paragraph, constraints: const BoxConstraints(maxWidth: 50.0)); // enough to fit "This" but not "This is"
+    layout(
+      paragraph,
+      constraints: const BoxConstraints(maxWidth: 50.0),
+    ); // enough to fit "This" but not "This is"
     final double lineHeight = paragraph.size.height;
 
     relayoutWith(maxLines: 3, softWrap: true, overflow: TextOverflow.clip);
@@ -324,15 +343,15 @@ void main() {
 
     relayoutWith(maxLines: 100, softWrap: true, overflow: TextOverflow.fade);
     expect(paragraph.debugHasOverflowShader, isFalse);
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61018
+  });
 
   test('maxLines', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
         text: "How do you write like you're running out of time? Write day and night like you're running out of time?",
-            // 0123456789 0123456789 012 345 0123456 012345 01234 012345678 012345678 0123 012 345 0123456 012345 01234
-            // 0          1          2       3       4      5     6         7         8    9       10      11     12
-        style: TextStyle(fontFamily: 'Ahem', fontSize: 10.0),
+        // 0123456789 0123456789 012 345 0123456 012345 01234 012345678 012345678 0123 012 345 0123456 012345 01234
+        // 0          1          2       3       4      5     6         7         8    9       10      11     12
+        style: TextStyle(fontSize: 10.0),
       ),
       textDirection: TextDirection.ltr,
     );
@@ -355,8 +374,138 @@ void main() {
     expect(paragraph.size.height, 30.0);
   }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61018
 
+  test('textAlign triggers TextPainter relayout in the paint method', () {
+    final paragraph = RenderParagraph(
+      const TextSpan(text: 'A', style: TextStyle(fontSize: 10.0)),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.left,
+    );
+
+    Rect getRectForA() => paragraph
+        .getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1))
+        .single
+        .toRect();
+
+    layout(paragraph, constraints: const BoxConstraints.tightFor(width: 100.0));
+
+    expect(getRectForA(), const Rect.fromLTWH(0, 0, 10, 10));
+
+    paragraph.textAlign = TextAlign.right;
+    expect(paragraph.debugNeedsLayout, isFalse);
+    expect(paragraph.debugNeedsPaint, isTrue);
+
+    paragraph.paint(MockPaintingContext(), Offset.zero);
+    expect(getRectForA(), const Rect.fromLTWH(90, 0, 10, 10));
+  });
+
+  test('RenderParagraph hyphens control test', () {
+    final paragraph = RenderParagraph(
+      const TextSpan(text: 'Hello'),
+      textDirection: TextDirection.ltr,
+    );
+    expect(paragraph.hyphens, Hyphens.manual);
+    layout(paragraph);
+    pumpFrame(phase: EnginePhase.paint);
+    expect(paragraph.debugNeedsLayout, isFalse);
+
+    // Setting the same value is a no-op.
+    paragraph.hyphens = Hyphens.manual;
+    expect(paragraph.debugNeedsLayout, isFalse);
+
+    // A new value triggers relayout.
+    paragraph.hyphens = Hyphens.hidden;
+    expect(paragraph.hyphens, Hyphens.hidden);
+    expect(paragraph.debugNeedsLayout, isTrue);
+  });
+
+  test('RenderParagraph devicePixelRatio control test', () {
+    final paragraph = RenderParagraph(
+      const TextSpan(text: 'Hello'),
+      textDirection: TextDirection.ltr,
+    );
+    layout(paragraph);
+    pumpFrame(phase: EnginePhase.paint);
+
+    expect(paragraph.debugNeedsLayout, isFalse);
+    expect(paragraph.debugNeedsPaint, isFalse);
+    expect(paragraph.devicePixelRatio, 1.0);
+
+    paragraph.devicePixelRatio = 2.0;
+    expect(paragraph.devicePixelRatio, 2.0);
+    expect(paragraph.debugNeedsLayout, isFalse);
+    // On the web, changing devicePixelRatio triggers a repaint.
+    expect(paragraph.debugNeedsPaint, kIsWeb);
+
+    if (kIsWeb) {
+      pumpFrame(phase: EnginePhase.paint);
+      expect(paragraph.debugNeedsPaint, isFalse);
+      paragraph.devicePixelRatio = 2.0;
+      expect(paragraph.debugNeedsPaint, isFalse);
+    }
+  });
+
+  test('RenderParagraph devicePixelRatio constructor test', () {
+    final paragraph = RenderParagraph(
+      const TextSpan(text: 'Hello'),
+      textDirection: TextDirection.ltr,
+      devicePixelRatio: 2.0,
+    );
+    expect(paragraph.devicePixelRatio, 2.0);
+  });
+
+  test('RenderParagraph.debugFillProperties', () {
+    final paragraph = RenderParagraph(
+      const TextSpan(text: 'Hello'),
+      textDirection: TextDirection.ltr,
+      devicePixelRatio: 2.5,
+    );
+    final builder = DiagnosticPropertiesBuilder();
+    paragraph.debugFillProperties(builder);
+
+    final List<DiagnosticsNode> nodes = builder.properties;
+    expect(
+      nodes.any((DiagnosticsNode node) => node.name == 'devicePixelRatio' && node.value == 2.5),
+      isTrue,
+    );
+  });
+
+  group('didExceedMaxLines', () {
+    RenderParagraph createRenderParagraph({
+      int? maxLines,
+      TextOverflow overflow = TextOverflow.clip,
+    }) {
+      return RenderParagraph(
+        const TextSpan(
+          text: 'Here is a long text, maybe exceed maxlines',
+          style: TextStyle(fontSize: 10.0),
+        ),
+        textDirection: TextDirection.ltr,
+        overflow: overflow,
+        maxLines: maxLines,
+      );
+    }
+
+    test('none limited', () {
+      final RenderParagraph paragraph = createRenderParagraph();
+      layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
+      expect(paragraph.didExceedMaxLines, false);
+    });
+
+    test('limited by maxLines', () {
+      final RenderParagraph paragraph = createRenderParagraph(maxLines: 1);
+      layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
+      expect(paragraph.didExceedMaxLines, true);
+    });
+
+    test('limited by ellipsis', () {
+      final RenderParagraph paragraph = createRenderParagraph(overflow: TextOverflow.ellipsis);
+      layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
+      expect(paragraph.didExceedMaxLines, true);
+    });
+  });
+
   test('changing color does not do layout', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
         text: 'Hello',
         style: TextStyle(color: Color(0xFF000000)),
@@ -386,64 +535,48 @@ void main() {
     expect(paragraph.debugNeedsPaint, isFalse);
   });
 
-  test('nested TextSpans in paragraph handle textScaleFactor correctly.', () {
-    const TextSpan testSpan = TextSpan(
+  test('nested TextSpans in paragraph handle linear textScaler correctly.', () {
+    const testSpan = TextSpan(
       text: 'a',
-      style: TextStyle(
-        fontSize: 10.0,
-      ),
+      style: TextStyle(fontSize: 10.0),
       children: <TextSpan>[
         TextSpan(
           text: 'b',
-          children: <TextSpan>[
-            TextSpan(text: 'c'),
-          ],
-          style: TextStyle(
-            fontSize: 20.0,
-          ),
+          children: <TextSpan>[TextSpan(text: 'c')],
+          style: TextStyle(fontSize: 20.0),
         ),
-        TextSpan(
-          text: 'd',
-        ),
+        TextSpan(text: 'd'),
       ],
     );
-    final RenderParagraph paragraph = RenderParagraph(
-        testSpan,
-        textDirection: TextDirection.ltr,
-        textScaleFactor: 1.3,
+    final paragraph = RenderParagraph(
+      testSpan,
+      textDirection: TextDirection.ltr,
+      textScaler: const TextScaler.linear(1.3),
     );
     paragraph.layout(const BoxConstraints());
-    // anyOf is needed here because Linux and Mac have different text
-    // rendering widths in tests.
-    // TODO(gspencergoog): Figure out why this is, and fix it. https://github.com/flutter/flutter/issues/12357
-    expect(paragraph.size.width, anyOf(79.0, 78.0));
+    expect(paragraph.size.width, 78.0);
     expect(paragraph.size.height, 26.0);
 
+    final int length = testSpan.toPlainText().length;
     // Test the sizes of nested spans.
-    final String text = testSpan.toStringDeep();
-    final List<ui.TextBox> boxes = <ui.TextBox>[
-      for (int i = 0; i < text.length; ++i)
-        ...paragraph.getBoxesForSelection(
-          TextSelection(baseOffset: i, extentOffset: i + 1),
-        ),
+    final boxes = <ui.TextBox>[
+      for (int i = 0; i < length; ++i)
+        ...paragraph.getBoxesForSelection(TextSelection(baseOffset: i, extentOffset: i + 1)),
     ];
-    expect(boxes.length, equals(4));
+    expect(boxes, hasLength(4));
 
-    // anyOf is needed here and below because Linux and Mac have different text
-    // rendering widths in tests.
-    // TODO(gspencergoog): Figure out why this is, and fix it. https://github.com/flutter/flutter/issues/12357
-    expect(boxes[0].toRect().width, anyOf(14.0, 13.0));
-    expect(boxes[0].toRect().height, moreOrLessEquals(13.0, epsilon: 0.0001));
-    expect(boxes[1].toRect().width, anyOf(27.0, 26.0));
-    expect(boxes[1].toRect().height, moreOrLessEquals(26.0, epsilon: 0.0001));
-    expect(boxes[2].toRect().width, anyOf(27.0, 26.0));
-    expect(boxes[2].toRect().height, moreOrLessEquals(26.0, epsilon: 0.0001));
-    expect(boxes[3].toRect().width, anyOf(14.0, 13.0));
-    expect(boxes[3].toRect().height, moreOrLessEquals(13.0, epsilon: 0.0001));
+    expect(boxes[0].toRect().width, 13.0);
+    expect(boxes[0].toRect().height, 13.0);
+    expect(boxes[1].toRect().width, 26.0);
+    expect(boxes[1].toRect().height, 26.0);
+    expect(boxes[2].toRect().width, 26.0);
+    expect(boxes[2].toRect().height, 26.0);
+    expect(boxes[3].toRect().width, 13.0);
+    expect(boxes[3].toRect().height, 13.0);
   });
 
   test('toStringDeep', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText),
       textDirection: TextDirection.ltr,
       locale: const Locale('ja', 'JP'),
@@ -474,7 +607,7 @@ void main() {
   test('locale setter', () {
     // Regression test for https://github.com/flutter/flutter/issues/18175
 
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: _kText),
       locale: const Locale('zh', 'HK'),
       textDirection: TextDirection.ltr,
@@ -486,7 +619,7 @@ void main() {
   });
 
   test('inline widgets test', () {
-    const TextSpan text = TextSpan(
+    const text = TextSpan(
       text: 'a',
       style: TextStyle(fontSize: 10.0),
       children: <InlineSpan>[
@@ -498,17 +631,18 @@ void main() {
     );
     // Fake the render boxes that correspond to the WidgetSpans. We use
     // RenderParagraph to reduce dependencies this test has.
-    final List<RenderBox> renderBoxes = <RenderBox>[
+    final renderBoxes = <RenderBox>[
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
     ];
 
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       text,
       textDirection: TextDirection.ltr,
       children: renderBoxes,
     );
+    _applyParentData(renderBoxes, text);
     layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
 
     final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
@@ -521,10 +655,10 @@ void main() {
     expect(boxes[2], const TextBox.fromLTRBD(24.0, 0.0, 38.0, 14.0, TextDirection.ltr));
     expect(boxes[3], const TextBox.fromLTRBD(38.0, 4.0, 48.0, 14.0, TextDirection.ltr));
     expect(boxes[4], const TextBox.fromLTRBD(48.0, 0.0, 62.0, 14.0, TextDirection.ltr));
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61020
+  });
 
   test('getBoxesForSelection with boxHeightStyle for inline widgets', () {
-    const TextSpan text = TextSpan(
+    const text = TextSpan(
       text: 'a',
       style: TextStyle(fontSize: 10.0),
       children: <InlineSpan>[
@@ -538,17 +672,18 @@ void main() {
     // RenderParagraph to reduce the dependencies this test has. The dimensions
     // of these get used in place of the widths and heights specified in the
     // SizedBoxes above: each comes out as (w,h) = (14,14).
-    final List<RenderBox> renderBoxes = <RenderBox>[
+    final renderBoxes = <RenderBox>[
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
     ];
 
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       text,
       textDirection: TextDirection.ltr,
       children: renderBoxes,
     );
+    _applyParentData(renderBoxes, text);
     layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
 
     final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
@@ -562,95 +697,10 @@ void main() {
     expect(boxes[2], const TextBox.fromLTRBD(24.0, 0.0, 38.0, 14.0, TextDirection.ltr));
     expect(boxes[3], const TextBox.fromLTRBD(38.0, 0.0, 48.0, 14.0, TextDirection.ltr));
     expect(boxes[4], const TextBox.fromLTRBD(48.0, 0.0, 62.0, 14.0, TextDirection.ltr));
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61020
-
-  test('can compute IntrinsicHeight for widget span', () {
-    // Regression test for https://github.com/flutter/flutter/issues/59316
-    const double screenWidth = 100.0;
-    const String sentence = 'one two';
-    List<RenderBox> renderBoxes = <RenderBox>[
-      RenderParagraph(const TextSpan(text: sentence), textDirection: TextDirection.ltr),
-    ];
-    RenderParagraph paragraph = RenderParagraph(
-      const TextSpan(
-        children: <InlineSpan> [
-          WidgetSpan(child: Text(sentence)),
-        ],
-      ),
-      children: renderBoxes,
-      textDirection: TextDirection.ltr,
-    );
-    layout(paragraph, constraints: const BoxConstraints(maxWidth: screenWidth));
-    final double singleLineHeight = paragraph.computeMaxIntrinsicHeight(screenWidth);
-    expect(singleLineHeight, 14.0);
-
-    pumpFrame();
-    renderBoxes = <RenderBox>[
-      RenderParagraph(const TextSpan(text: sentence), textDirection: TextDirection.ltr),
-    ];
-    paragraph = RenderParagraph(
-      const TextSpan(
-        children: <InlineSpan> [
-          WidgetSpan(child: Text(sentence)),
-        ],
-      ),
-      textScaleFactor: 2.0,
-      children: renderBoxes,
-      textDirection: TextDirection.ltr,
-    );
-
-    layout(paragraph, constraints: const BoxConstraints(maxWidth: screenWidth));
-    final double maxIntrinsicHeight = paragraph.computeMaxIntrinsicHeight(screenWidth);
-    final double minIntrinsicHeight = paragraph.computeMinIntrinsicHeight(screenWidth);
-    // intrinsicHeight = singleLineHeight * textScaleFactor * two lines.
-    expect(maxIntrinsicHeight, singleLineHeight * 2.0 * 2);
-    expect(maxIntrinsicHeight, minIntrinsicHeight);
-  });
-
-  test('can compute IntrinsicWidth for widget span', () {
-    // Regression test for https://github.com/flutter/flutter/issues/59316
-    const double screenWidth = 1000.0;
-    const double fixedHeight = 1000.0;
-    const String sentence = 'one two';
-    List<RenderBox> renderBoxes = <RenderBox>[
-      RenderParagraph(const TextSpan(text: sentence), textDirection: TextDirection.ltr),
-    ];
-    RenderParagraph paragraph = RenderParagraph(
-      const TextSpan(
-        children: <InlineSpan> [
-          WidgetSpan(child: Text(sentence)),
-        ],
-      ),
-      children: renderBoxes,
-      textDirection: TextDirection.ltr,
-    );
-    layout(paragraph, constraints: const BoxConstraints(maxWidth: screenWidth));
-    final double widthForOneLine = paragraph.computeMaxIntrinsicWidth(fixedHeight);
-    expect(widthForOneLine, 98.0);
-
-    pumpFrame();
-    renderBoxes = <RenderBox>[
-      RenderParagraph(const TextSpan(text: sentence), textDirection: TextDirection.ltr),
-    ];
-    paragraph = RenderParagraph(
-      const TextSpan(
-        children: <InlineSpan> [
-          WidgetSpan(child: Text(sentence)),
-        ],
-      ),
-      textScaleFactor: 2.0,
-      children: renderBoxes,
-      textDirection: TextDirection.ltr,
-    );
-
-    layout(paragraph, constraints: const BoxConstraints(maxWidth: screenWidth));
-    final double maxIntrinsicWidth = paragraph.computeMaxIntrinsicWidth(fixedHeight);
-    // maxIntrinsicWidth = widthForOneLine * textScaleFactor
-    expect(maxIntrinsicWidth, widthForOneLine * 2.0);
   });
 
   test('inline widgets multiline test', () {
-    const TextSpan text = TextSpan(
+    const text = TextSpan(
       text: 'a',
       style: TextStyle(fontSize: 10.0),
       children: <InlineSpan>[
@@ -666,7 +716,7 @@ void main() {
     );
     // Fake the render boxes that correspond to the WidgetSpans. We use
     // RenderParagraph to reduce dependencies this test has.
-    final List<RenderBox> renderBoxes = <RenderBox>[
+    final renderBoxes = <RenderBox>[
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
@@ -676,11 +726,12 @@ void main() {
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
     ];
 
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       text,
       textDirection: TextDirection.ltr,
       children: renderBoxes,
     );
+    _applyParentData(renderBoxes, text);
     layout(paragraph, constraints: const BoxConstraints(maxWidth: 50.0));
 
     final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
@@ -693,38 +744,38 @@ void main() {
     expect(boxes[2], const TextBox.fromLTRBD(24.0, 0.0, 38.0, 14.0, TextDirection.ltr));
     expect(boxes[3], const TextBox.fromLTRBD(38.0, 4.0, 48.0, 14.0, TextDirection.ltr));
     // Wraps
-    expect(boxes[4], const TextBox.fromLTRBD(0.0, 14.0, 14.0, 28.0 , TextDirection.ltr));
+    expect(boxes[4], const TextBox.fromLTRBD(0.0, 14.0, 14.0, 28.0, TextDirection.ltr));
     expect(boxes[5], const TextBox.fromLTRBD(14.0, 14.0, 28.0, 28.0, TextDirection.ltr));
     expect(boxes[6], const TextBox.fromLTRBD(28.0, 14.0, 42.0, 28.0, TextDirection.ltr));
     // Wraps
     expect(boxes[7], const TextBox.fromLTRBD(0.0, 28.0, 14.0, 42.0, TextDirection.ltr));
-    expect(boxes[8], const TextBox.fromLTRBD(14.0, 28.0, 28.0, 42.0 , TextDirection.ltr));
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61020
+    expect(boxes[8], const TextBox.fromLTRBD(14.0, 28.0, 28.0, 42.0, TextDirection.ltr));
+  });
 
   test('Does not include the semantics node of truncated rendering children', () {
     // Regression test for https://github.com/flutter/flutter/issues/88180
     const double screenWidth = 100;
-    const String sentence = 'truncated';
-    final List<RenderBox> renderBoxes = <RenderBox>[
-      RenderParagraph(
-          const TextSpan(text: sentence), textDirection: TextDirection.ltr),
+    const sentence = 'truncated';
+    final renderBoxes = <RenderBox>[
+      RenderParagraph(const TextSpan(text: sentence), textDirection: TextDirection.ltr),
     ];
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(
         text: 'a long line to be truncated.',
-        children: <InlineSpan>[
-          WidgetSpan(child: Text(sentence)),
-        ],
+        children: <InlineSpan>[WidgetSpan(child: Text(sentence))],
       ),
       overflow: TextOverflow.ellipsis,
       children: renderBoxes,
       textDirection: TextDirection.ltr,
     );
+    _applyParentData(renderBoxes, paragraph.text);
     layout(paragraph, constraints: const BoxConstraints(maxWidth: screenWidth));
-    final SemanticsNode result = SemanticsNode();
-    final SemanticsNode truncatedChild = SemanticsNode();
+    final result = SemanticsNode();
+    final truncatedChild = SemanticsNode();
     truncatedChild.tags = <SemanticsTag>{const PlaceholderSpanIndexSemanticsTag(0)};
-    paragraph.assembleSemanticsNode(result, SemanticsConfiguration(), <SemanticsNode>[truncatedChild]);
+    final config = SemanticsConfiguration();
+    paragraph.describeSemanticsConfiguration(config);
+    paragraph.assembleSemanticsNode(result, config, <SemanticsNode>[truncatedChild]);
     // It should only contain the semantics node of the TextSpan.
     expect(result.childrenCount, 1);
     result.visitChildren((SemanticsNode node) {
@@ -733,44 +784,67 @@ void main() {
     });
   });
 
-    test('Supports gesture recognizer semantics', () {
-    final RenderParagraph paragraph = RenderParagraph(
-      TextSpan(text: _kText, children: <InlineSpan>[
-        TextSpan(text: 'one', recognizer: TapGestureRecognizer()..onTap = () {}),
-        TextSpan(text: 'two', recognizer: LongPressGestureRecognizer()..onLongPress = () {}),
-        TextSpan(text: 'three', recognizer: DoubleTapGestureRecognizer()..onDoubleTap = () {}),
-      ]),
+  test('Supports gesture recognizer semantics', () {
+    final paragraph = RenderParagraph(
+      TextSpan(
+        text: _kText,
+        children: <InlineSpan>[
+          TextSpan(text: 'one', recognizer: TapGestureRecognizer()..onTap = () {}),
+          TextSpan(text: 'two', recognizer: LongPressGestureRecognizer()..onLongPress = () {}),
+          TextSpan(text: 'three', recognizer: DoubleTapGestureRecognizer()..onDoubleTap = () {}),
+        ],
+      ),
       textDirection: TextDirection.rtl,
     );
     layout(paragraph);
 
-    paragraph.assembleSemanticsNode(SemanticsNode(), SemanticsConfiguration(), <SemanticsNode>[]);
+    final node = SemanticsNode();
+    final config = SemanticsConfiguration();
+    paragraph.describeSemanticsConfiguration(config);
+    paragraph.assembleSemanticsNode(node, config, <SemanticsNode>[]);
+    final children = <SemanticsNode>[];
+    node.visitChildren((SemanticsNode child) {
+      children.add(child);
+      return true;
+    });
+    expect(children.length, 4);
+    expect(children[0].getSemanticsData().actions, 0);
+    expect(children[1].getSemanticsData().hasAction(SemanticsAction.tap), true);
+    expect(children[2].getSemanticsData().hasAction(SemanticsAction.longPress), true);
+    expect(children[3].getSemanticsData().hasAction(SemanticsAction.tap), true);
   });
 
   test('Supports empty text span with spell out', () {
-    final RenderParagraph paragraph = RenderParagraph(
+    final paragraph = RenderParagraph(
       const TextSpan(text: '', spellOut: true),
       textDirection: TextDirection.rtl,
     );
     layout(paragraph);
-    final SemanticsNode node = SemanticsNode();
-    paragraph.assembleSemanticsNode(node, SemanticsConfiguration(), <SemanticsNode>[]);
+    final node = SemanticsNode();
+    final config = SemanticsConfiguration();
+    paragraph.describeSemanticsConfiguration(config);
+    paragraph.assembleSemanticsNode(node, config, <SemanticsNode>[]);
     expect(node.attributedLabel.string, '');
     expect(node.attributedLabel.attributes.length, 0);
   });
 
   test('Asserts on unsupported gesture recognizer', () {
-    final RenderParagraph paragraph = RenderParagraph(
-      TextSpan(text: _kText, children: <InlineSpan>[
-        TextSpan(text: 'three', recognizer: MultiTapGestureRecognizer()..onTap = (int id) {}),
-      ]),
+    final paragraph = RenderParagraph(
+      TextSpan(
+        text: _kText,
+        children: <InlineSpan>[
+          TextSpan(text: 'three', recognizer: MultiTapGestureRecognizer()..onTap = (int id) {}),
+        ],
+      ),
       textDirection: TextDirection.rtl,
     );
     layout(paragraph);
 
-    bool failed = false;
+    var failed = false;
     try {
-      paragraph.assembleSemanticsNode(SemanticsNode(), SemanticsConfiguration(), <SemanticsNode>[]);
+      final config = SemanticsConfiguration();
+      paragraph.describeSemanticsConfiguration(config);
+      paragraph.assembleSemanticsNode(SemanticsNode(), config, <SemanticsNode>[]);
     } on AssertionError catch (e) {
       failed = true;
       expect(e.message, 'MultiTapGestureRecognizer is not supported.');
@@ -780,28 +854,36 @@ void main() {
 
   test('assembleSemanticsNode handles text spans that do not yield selection boxes', () {
     final RenderParagraph paragraph = RenderParagraphWithEmptySelectionBoxList(
-      TextSpan(text: '', children: <InlineSpan>[
-        TextSpan(text: 'A', recognizer: TapGestureRecognizer()..onTap = () {}),
-        TextSpan(text: 'B', recognizer: TapGestureRecognizer()..onTap = () {}),
-        TextSpan(text: 'C', recognizer: TapGestureRecognizer()..onTap = () {}),
-      ]),
+      TextSpan(
+        text: '',
+        children: <InlineSpan>[
+          TextSpan(text: 'A', recognizer: TapGestureRecognizer()..onTap = () {}),
+          TextSpan(text: 'B', recognizer: TapGestureRecognizer()..onTap = () {}),
+          TextSpan(text: 'C', recognizer: TapGestureRecognizer()..onTap = () {}),
+        ],
+      ),
       textDirection: TextDirection.rtl,
       emptyListSelection: const TextSelection(baseOffset: 0, extentOffset: 1),
     );
     layout(paragraph);
 
-    final SemanticsNode node = SemanticsNode();
-    paragraph.assembleSemanticsNode(node, SemanticsConfiguration(), <SemanticsNode>[]);
+    final node = SemanticsNode();
+    final config = SemanticsConfiguration();
+    paragraph.describeSemanticsConfiguration(config);
+    paragraph.assembleSemanticsNode(node, config, <SemanticsNode>[]);
     expect(node.childrenCount, 2);
   });
 
   test('assembleSemanticsNode handles empty WidgetSpans that do not yield selection boxes', () {
-    final TextSpan text = TextSpan(text: '', children: <InlineSpan>[
-      TextSpan(text: 'A', recognizer: TapGestureRecognizer()..onTap = () {}),
-      const WidgetSpan(child: SizedBox(width: 0, height: 0)),
-      TextSpan(text: 'C', recognizer: TapGestureRecognizer()..onTap = () {}),
-    ]);
-    final List<RenderBox> renderBoxes = <RenderBox>[
+    final text = TextSpan(
+      text: '',
+      children: <InlineSpan>[
+        TextSpan(text: 'A', recognizer: TapGestureRecognizer()..onTap = () {}),
+        const WidgetSpan(child: SizedBox.shrink()),
+        TextSpan(text: 'C', recognizer: TapGestureRecognizer()..onTap = () {}),
+      ],
+    );
+    final renderBoxes = <RenderBox>[
       RenderParagraph(const TextSpan(text: 'b'), textDirection: TextDirection.ltr),
     ];
     final RenderParagraph paragraph = RenderParagraphWithEmptyBoxListForWidgetSpan(
@@ -809,32 +891,186 @@ void main() {
       children: renderBoxes,
       textDirection: TextDirection.ltr,
     );
+    _applyParentData(renderBoxes, paragraph.text);
     layout(paragraph);
 
-    final SemanticsNode node = SemanticsNode();
-    paragraph.assembleSemanticsNode(node, SemanticsConfiguration(), <SemanticsNode>[]);
+    final node = SemanticsNode();
+    final config = SemanticsConfiguration();
+    paragraph.describeSemanticsConfiguration(config);
+    paragraph.assembleSemanticsNode(node, config, <SemanticsNode>[]);
     expect(node.childrenCount, 2);
-  }, skip: isBrowser); // https://github.com/flutter/flutter/issues/61020
+  });
+
+  test('Basic TextSpan Hit testing', () {
+    final textSpanA = TextSpan(text: 'A' * 10);
+    const textSpanBC = TextSpan(text: 'BC', style: TextStyle(letterSpacing: 26.0));
+
+    final text = TextSpan(
+      style: const TextStyle(fontSize: 10.0),
+      children: <InlineSpan>[textSpanA, textSpanBC],
+    );
+
+    final paragraph = RenderParagraph(text, textDirection: TextDirection.ltr);
+    layout(paragraph, constraints: const BoxConstraints.tightFor(width: 100.0));
+
+    BoxHitTestResult result;
+
+    // Hit-testing the first line
+    // First A
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(5.0, 5.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanA],
+    );
+    // The last A.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(95.0, 5.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanA],
+    );
+    // Far away from the line.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(200.0, 5.0)),
+      isFalse,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[],
+    );
+
+    // Hit-testing the second line
+    // Tapping on B (startX = letter-spacing / 2 = 13.0).
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(18.0, 15.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanBC],
+    );
+
+    // Between B and C, with large letter-spacing.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(31.0, 15.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanBC],
+    );
+
+    // On C.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(54.0, 15.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanBC],
+    );
+
+    // After C.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(100.0, 15.0)),
+      isFalse,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[],
+    );
+
+    // Not even remotely close.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(9999.0, 9999.0)),
+      isFalse,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[],
+    );
+  });
+
+  test('TextSpan Hit testing with text justification', () {
+    const textSpanA = TextSpan(text: 'A '); // The space is a word break.
+    const textSpanB = TextSpan(text: 'B\u200B'); // The zero-width space is used as a line break.
+    final textSpanC = TextSpan(
+      text: 'C' * 10,
+    ); // The third span starts a new line since it's too long for the first line.
+
+    // The text should look like:
+    // A        B
+    // CCCCCCCCCC
+    final text = TextSpan(
+      text: '',
+      style: const TextStyle(fontSize: 10.0),
+      children: <InlineSpan>[textSpanA, textSpanB, textSpanC],
+    );
+
+    final paragraph = RenderParagraph(
+      text,
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.justify,
+    );
+    layout(paragraph, constraints: const BoxConstraints.tightFor(width: 100.0));
+    BoxHitTestResult result;
+
+    // Tapping on A.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(5.0, 5.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanA],
+    );
+
+    // Between A and B.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(50.0, 5.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanA],
+    );
+
+    // On B.
+    expect(
+      paragraph.hitTest(result = BoxHitTestResult(), position: const Offset(95.0, 5.0)),
+      isTrue,
+    );
+    expect(
+      result.path.map((HitTestEntry<HitTestTarget> entry) => entry.target).whereType<TextSpan>(),
+      <TextSpan>[textSpanB],
+    );
+  });
 
   group('Selection', () {
     void selectionParagraph(RenderParagraph paragraph, TextPosition start, TextPosition end) {
-      for (final Selectable selectable in (paragraph.registrar! as TestSelectionRegistrar).selectables) {
+      for (final Selectable selectable
+          in (paragraph.registrar! as TestSelectionRegistrar).selectables) {
         selectable.dispatchSelectionEvent(
           SelectionEdgeUpdateEvent.forStart(
-            globalPosition: paragraph.getOffsetForCaret(start, Rect.zero),
+            globalPosition: paragraph.getOffsetForCaret(start, Rect.zero) + const Offset(0, 5),
           ),
         );
         selectable.dispatchSelectionEvent(
           SelectionEdgeUpdateEvent.forEnd(
-            globalPosition: paragraph.getOffsetForCaret(end, Rect.zero),
+            globalPosition: paragraph.getOffsetForCaret(end, Rect.zero) + const Offset(0, 5),
           ),
         );
       }
     }
 
     test('subscribe to SelectionRegistrar', () {
-      final TestSelectionRegistrar registrar = TestSelectionRegistrar();
-      final RenderParagraph paragraph = RenderParagraph(
+      final registrar = TestSelectionRegistrar();
+      final paragraph = RenderParagraph(
         const TextSpan(text: '1234567'),
         textDirection: TextDirection.ltr,
         registrar: registrar,
@@ -846,55 +1082,134 @@ void main() {
     });
 
     test('paints selection highlight', () async {
-      final TestSelectionRegistrar registrar = TestSelectionRegistrar();
-      const Color selectionColor = Color(0xAF6694e8);
-      final RenderParagraph paragraph = RenderParagraph(
+      final registrar = TestSelectionRegistrar();
+      const selectionColor = Color(0xAF6694e8);
+      final paragraph = RenderParagraph(
         const TextSpan(text: '1234567'),
         textDirection: TextDirection.ltr,
         registrar: registrar,
         selectionColor: selectionColor,
       );
       layout(paragraph);
-      final MockPaintingContext paintingContext = MockPaintingContext();
+      final paintingContext = MockPaintingContext();
       paragraph.paint(paintingContext, Offset.zero);
-      expect(paintingContext.canvas.drawedRect, isNull);
-      expect(paintingContext.canvas.drawedRectPaint, isNull);
+      expect(paintingContext.canvas.drawnRect, isNull);
+      expect(paintingContext.canvas.drawnRectPaint, isNull);
       selectionParagraph(paragraph, const TextPosition(offset: 1), const TextPosition(offset: 5));
+
+      paintingContext.canvas.clear();
       paragraph.paint(paintingContext, Offset.zero);
-      expect(paintingContext.canvas.drawedRect, const Rect.fromLTWH(14.0, 0.0, 56.0, 14.0));
-      expect(paintingContext.canvas.drawedRectPaint!.style, PaintingStyle.fill);
-      expect(paintingContext.canvas.drawedRectPaint!.color, selectionColor);
+      expect(paintingContext.canvas.drawnRect, const Rect.fromLTWH(14.0, 0.0, 56.0, 14.0));
+      expect(paintingContext.canvas.drawnRectPaint!.style, PaintingStyle.fill);
+      expect(paintingContext.canvas.drawnRectPaint!.color, isSameColorAs(selectionColor));
+      // Selection highlight is painted before text.
+      expect(paintingContext.canvas.drawnItemTypes, <Type>[Rect, ui.Paragraph]);
 
       selectionParagraph(paragraph, const TextPosition(offset: 2), const TextPosition(offset: 4));
       paragraph.paint(paintingContext, Offset.zero);
-      expect(paintingContext.canvas.drawedRect, const Rect.fromLTWH(28.0, 0.0, 28.0, 14.0));
-      expect(paintingContext.canvas.drawedRectPaint!.style, PaintingStyle.fill);
-      expect(paintingContext.canvas.drawedRectPaint!.color, selectionColor);
+      expect(paintingContext.canvas.drawnRect, const Rect.fromLTWH(28.0, 0.0, 28.0, 14.0));
+      expect(paintingContext.canvas.drawnRectPaint!.style, PaintingStyle.fill);
+      expect(paintingContext.canvas.drawnRectPaint!.color, isSameColorAs(selectionColor));
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/182776.
+    test('paints selection highlights outside fade layer and handles after text', () async {
+      final registrar = TestSelectionRegistrar();
+      const selectionColor = Color(0xAF6694e8);
+      final paragraph = RenderParagraph(
+        const TextSpan(text: 'a\na\na\na'),
+        textDirection: .ltr,
+        registrar: registrar,
+        selectionColor: selectionColor,
+        maxLines: 3,
+        overflow: .fade,
+      );
+      layout(paragraph, constraints: const BoxConstraints(maxWidth: 100.0));
+      expect(paragraph.debugHasOverflowShader, isTrue);
+
+      for (final Selectable selectable in registrar.selectables) {
+        selectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
+        selectable.pushHandleLayers(LayerLink(), LayerLink());
+      }
+
+      final paintingContext = MockPaintingContext();
+      paragraph.paint(paintingContext, Offset.zero);
+
+      final List<String> operations = paintingContext.operations;
+      final int saveLayerIndex = operations.indexOf('saveLayer');
+      final int paragraphIndex = operations.indexOf('paragraph');
+      final int shaderRectIndex = operations.indexOf('shaderRect');
+      final int firstPushLayerIndex = operations.indexOf('pushLayer');
+
+      expect(saveLayerIndex, isNonNegative);
+      expect(paragraphIndex, greaterThan(saveLayerIndex));
+      expect(shaderRectIndex, greaterThan(paragraphIndex));
+      expect(firstPushLayerIndex, greaterThan(shaderRectIndex));
+      expect(operations.take(saveLayerIndex), contains('selectionRect'));
+      expect(operations.skip(saveLayerIndex), isNot(contains('selectionRect')));
+      expect(paintingContext.pushedLayers.whereType<LeaderLayer>(), hasLength(2));
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/126652.
+    test('paints selection when tap at chinese character', () async {
+      final registrar = TestSelectionRegistrar();
+      const selectionColor = Color(0xAF6694e8);
+      final paragraph = RenderParagraph(
+        const TextSpan(text: '你好'),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        selectionColor: selectionColor,
+      );
+      layout(paragraph);
+      final paintingContext = MockPaintingContext();
+      paragraph.paint(paintingContext, Offset.zero);
+      expect(paintingContext.canvas.drawnRect, isNull);
+      expect(paintingContext.canvas.drawnRectPaint, isNull);
+
+      for (final Selectable selectable
+          in (paragraph.registrar! as TestSelectionRegistrar).selectables) {
+        selectable.dispatchSelectionEvent(
+          const SelectWordSelectionEvent(globalPosition: Offset(7, 0)),
+        );
+      }
+
+      paintingContext.canvas.clear();
+      paragraph.paint(paintingContext, Offset.zero);
+      expect(paintingContext.canvas.drawnRect!.isEmpty, false);
+      expect(paintingContext.canvas.drawnRectPaint!.style, PaintingStyle.fill);
+      expect(paintingContext.canvas.drawnRectPaint!.color, isSameColorAs(selectionColor));
     });
 
     test('getPositionForOffset works', () async {
-      final RenderParagraph paragraph = RenderParagraph(const TextSpan(text: '1234567'), textDirection: TextDirection.ltr);
+      final paragraph = RenderParagraph(
+        const TextSpan(text: '1234567'),
+        textDirection: TextDirection.ltr,
+      );
       layout(paragraph);
-      expect(paragraph.getPositionForOffset(const Offset(42.0, 14.0)), const TextPosition(offset: 3));
+      expect(
+        paragraph.getPositionForOffset(const Offset(42.0, 14.0)),
+        const TextPosition(offset: 3),
+      );
     });
 
     test('can handle select all when contains widget span', () async {
-      final TestSelectionRegistrar registrar = TestSelectionRegistrar();
-      final List<RenderBox> renderBoxes = <RenderBox>[
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[
         RenderParagraph(const TextSpan(text: 'widget'), textDirection: TextDirection.ltr),
       ];
-      final RenderParagraph paragraph = RenderParagraph(
+      final paragraph = RenderParagraph(
         const TextSpan(
           children: <InlineSpan>[
             TextSpan(text: 'before the span'),
             WidgetSpan(child: Text('widget')),
             TextSpan(text: 'after the span'),
-          ]
+          ],
         ),
         textDirection: TextDirection.ltr,
         registrar: registrar,
         children: renderBoxes,
       );
+      _applyParentData(renderBoxes, paragraph.text);
       layout(paragraph);
       // The widget span will register to the selection container without going
       // through the render paragraph.
@@ -911,30 +1226,551 @@ void main() {
       expect(geometry2.hasContent, true);
       expect(geometry2.status, SelectionStatus.uncollapsed);
     });
+
+    test('can granularly extend selection - character', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      selectionParagraph(paragraph, const TextPosition(offset: 4), const TextPosition(offset: 5));
+      expect(paragraph.selections.length, 1);
+      TextSelection selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [a]re you
+      expect(selection.end, 5);
+
+      // Equivalent to sending shift + arrow-right
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: true,
+          isEnd: true,
+          granularity: TextGranularity.character,
+        ),
+      );
+      selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [ar]e you
+      expect(selection.end, 6);
+
+      // Equivalent to sending shift + arrow-left
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.character,
+        ),
+      );
+      selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [a]re you
+      expect(selection.end, 5);
+    });
+
+    test('can granularly extend selection - word', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      selectionParagraph(paragraph, const TextPosition(offset: 4), const TextPosition(offset: 5));
+      expect(paragraph.selections.length, 1);
+      TextSelection selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [a]re you
+      expect(selection.end, 5);
+
+      // Equivalent to sending shift + alt + arrow-right.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: true,
+          isEnd: true,
+          granularity: TextGranularity.word,
+        ),
+      );
+      selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [are] you
+      expect(selection.end, 7);
+
+      // Equivalent to sending shift + alt + arrow-left.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.word,
+        ),
+      );
+      expect(paragraph.selections.length, 1); // how []are you
+      expect(paragraph.selections[0], const TextSelection.collapsed(offset: 4));
+
+      // Equivalent to sending shift + alt + arrow-left.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.word,
+        ),
+      );
+      selection = paragraph.selections[0];
+      expect(selection.start, 0); // [how ]are you
+      expect(selection.end, 4);
+    });
+
+    test('can granularly extend selection - line', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      selectionParagraph(paragraph, const TextPosition(offset: 4), const TextPosition(offset: 5));
+      expect(paragraph.selections.length, 1);
+      TextSelection selection = paragraph.selections[0];
+      expect(selection.start, 4); // how [a]re you
+      expect(selection.end, 5);
+
+      // Equivalent to sending shift + meta + arrow-right.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: true,
+          isEnd: true,
+          granularity: TextGranularity.line,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how [are you]
+      expect(selection, const TextRange(start: 4, end: 11));
+
+      // Equivalent to sending shift + meta + arrow-left.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.line,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // [how ]are you
+      expect(selection, const TextRange(start: 0, end: 4));
+    });
+
+    test('can granularly extend selection - document', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      selectionParagraph(paragraph, const TextPosition(offset: 14), const TextPosition(offset: 15));
+      expect(paragraph.selections.length, 1);
+      TextSelection selection = paragraph.selections[0];
+      // how are you
+      // I [a]m fine
+      expect(selection.start, 14);
+      expect(selection.end, 15);
+
+      // Equivalent to sending shift + meta + arrow-down.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: true,
+          isEnd: true,
+          granularity: TextGranularity.document,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how are you
+      // I [am fine
+      // Thank you]
+      expect(selection.start, 14);
+      expect(selection.end, 31);
+
+      // Equivalent to sending shift + meta + arrow-up.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.document,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // [how are you
+      // I ]am fine
+      // Thank you
+      expect(selection.start, 0);
+      expect(selection.end, 14);
+    });
+
+    test('can granularly extend selection when no active selection', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      expect(paragraph.selections.length, 0);
+
+      // Equivalent to sending shift + alt + right.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: true,
+          isEnd: true,
+          granularity: TextGranularity.word,
+        ),
+      );
+      TextSelection selection = paragraph.selections[0];
+      // [how] are you
+      // I am fine
+      // Thank you
+      expect(selection.start, 0);
+      expect(selection.end, 3);
+
+      // Remove selection
+      registrar.selectables[0].dispatchSelectionEvent(const ClearSelectionEvent());
+      expect(paragraph.selections.length, 0);
+
+      // Equivalent to sending shift + alt + left.
+      registrar.selectables[0].dispatchSelectionEvent(
+        const GranularlyExtendSelectionEvent(
+          forward: false,
+          isEnd: true,
+          granularity: TextGranularity.word,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how are you
+      // I am fine
+      // Thank [you]
+      expect(selection.start, 28);
+      expect(selection.end, 31);
+    });
+
+    test('can directionally extend selection', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      selectionParagraph(paragraph, const TextPosition(offset: 14), const TextPosition(offset: 15));
+      expect(paragraph.selections.length, 1);
+      TextSelection selection = paragraph.selections[0];
+      // how are you
+      // I [a]m fine
+      expect(selection.start, 14);
+      expect(selection.end, 15);
+
+      final Matrix4 transform = registrar.selectables[0].getTransformTo(null);
+      final double baseline = MatrixUtils.transformPoint(
+        transform,
+        registrar.selectables[0].value.endSelectionPoint!.localPosition,
+      ).dx;
+
+      // Equivalent to sending shift + arrow-down.
+      registrar.selectables[0].dispatchSelectionEvent(
+        DirectionallyExtendSelectionEvent(
+          isEnd: true,
+          dx: baseline,
+          direction: SelectionExtendDirection.nextLine,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how are you
+      // I [am fine
+      // Tha]nk you
+      expect(selection.start, 14);
+      expect(selection.end, 25);
+
+      // Equivalent to sending shift + arrow-up.
+      registrar.selectables[0].dispatchSelectionEvent(
+        DirectionallyExtendSelectionEvent(
+          isEnd: true,
+          dx: baseline,
+          direction: SelectionExtendDirection.previousLine,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how are you
+      // I [a]m fine
+      // Thank you
+      expect(selection.start, 14);
+      expect(selection.end, 15);
+    });
+
+    test('can directionally extend selection when no selection', () async {
+      final registrar = TestSelectionRegistrar();
+      final renderBoxes = <RenderBox>[];
+      final paragraph = RenderParagraph(
+        const TextSpan(children: <InlineSpan>[TextSpan(text: 'how are you\nI am fine\nThank you')]),
+        textDirection: TextDirection.ltr,
+        registrar: registrar,
+        children: renderBoxes,
+      );
+      layout(paragraph);
+
+      expect(registrar.selectables.length, 1);
+      expect(paragraph.selections.length, 0);
+
+      final Matrix4 transform = registrar.selectables[0].getTransformTo(null);
+      final double baseline = MatrixUtils.transformPoint(
+        transform,
+        Offset(registrar.selectables[0].size.width / 2, 0),
+      ).dx;
+
+      // Equivalent to sending shift + arrow-down.
+      registrar.selectables[0].dispatchSelectionEvent(
+        DirectionallyExtendSelectionEvent(
+          isEnd: true,
+          dx: baseline,
+          direction: SelectionExtendDirection.forward,
+        ),
+      );
+      TextSelection selection = paragraph.selections[0];
+      // [how ar]e you
+      // I am fine
+      // Thank you
+      expect(selection.start, 0);
+      expect(selection.end, 6);
+
+      registrar.selectables[0].dispatchSelectionEvent(const ClearSelectionEvent());
+      expect(paragraph.selections.length, 0);
+
+      // Equivalent to sending shift + arrow-up.
+      registrar.selectables[0].dispatchSelectionEvent(
+        DirectionallyExtendSelectionEvent(
+          isEnd: true,
+          dx: baseline,
+          direction: SelectionExtendDirection.backward,
+        ),
+      );
+      selection = paragraph.selections[0];
+      // how are you
+      // I am fine
+      // Thank [you]
+      expect(selection.start, 28);
+      expect(selection.end, 31);
+    });
+  });
+
+  test('can just update the gesture recognizer', () async {
+    final recognizerBefore = TapGestureRecognizer()..onTap = () {};
+    final paragraph = RenderParagraph(
+      TextSpan(text: 'How are you \n', recognizer: recognizerBefore),
+      textDirection: TextDirection.ltr,
+    );
+
+    var semanticsUpdateCount = 0;
+    final SemanticsHandle semanticsHandle = TestRenderingFlutterBinding.instance.ensureSemantics();
+    TestRenderingFlutterBinding.instance.pipelineOwner.semanticsOwner!.addListener(() {
+      ++semanticsUpdateCount;
+    });
+
+    layout(paragraph);
+
+    expect((paragraph.text as TextSpan).recognizer, same(recognizerBefore));
+    final nodeBefore = SemanticsNode();
+    paragraph.assembleSemanticsNode(nodeBefore, SemanticsConfiguration(), <SemanticsNode>[]);
+    expect(semanticsUpdateCount, 0);
+    var children = <SemanticsNode>[];
+    nodeBefore.visitChildren((SemanticsNode child) {
+      children.add(child);
+      return true;
+    });
+    SemanticsData data = children.single.getSemanticsData();
+    expect(data.hasAction(SemanticsAction.longPress), false);
+    expect(data.hasAction(SemanticsAction.tap), true);
+
+    final recognizerAfter = LongPressGestureRecognizer()..onLongPress = () {};
+    paragraph.text = TextSpan(text: 'How are you \n', recognizer: recognizerAfter);
+
+    pumpFrame(phase: EnginePhase.flushSemantics);
+
+    expect((paragraph.text as TextSpan).recognizer, same(recognizerAfter));
+    final nodeAfter = SemanticsNode();
+    paragraph.assembleSemanticsNode(nodeAfter, SemanticsConfiguration(), <SemanticsNode>[]);
+    expect(semanticsUpdateCount, 1);
+    children = <SemanticsNode>[];
+    nodeAfter.visitChildren((SemanticsNode child) {
+      children.add(child);
+      return true;
+    });
+    data = children.single.getSemanticsData();
+    expect(data.hasAction(SemanticsAction.longPress), true);
+    expect(data.hasAction(SemanticsAction.tap), false);
+
+    semanticsHandle.dispose();
+  });
+
+  group('positionInlineChildren', () {
+    test('asserts when boxes length exceeds childCount', () {
+      final paragraph = RenderParagraph(
+        const TextSpan(text: 'How are you \n'),
+        textDirection: TextDirection.ltr,
+      );
+
+      // Manually add two child RenderBoxes
+      final children = List<RenderBox>.generate(
+        2,
+        (_) => RenderConstrainedBox(
+          additionalConstraints: const BoxConstraints.tightFor(width: 10, height: 10),
+        ),
+      );
+      children.forEach(paragraph.add);
+      // Now childCount == 2
+
+      // Create 3 TextBoxes (more than children)
+      final boxes = List<ui.TextBox>.generate(
+        3,
+        (i) => ui.TextBox.fromLTRBD(i * 10.0, 0.0, (i + 1) * 10.0, 10.0, TextDirection.ltr),
+      );
+
+      expect(
+        // ignore: invalid_use_of_protected_member
+        () => paragraph.positionInlineChildren(boxes),
+        throwsA(
+          isA<FlutterError>().having(
+            (FlutterError e) => e.message,
+            'message',
+            contains('Invalid number of boxes provided'),
+          ),
+        ),
+      );
+    });
+
+    test('does not assert when boxes length is less than or equal to childCount', () {
+      final paragraph = RenderParagraph(
+        const TextSpan(text: 'How are you \n'),
+        textDirection: TextDirection.ltr,
+      );
+
+      // Adding three children
+      final children = List<RenderBox>.generate(
+        3,
+        (_) => RenderConstrainedBox(
+          additionalConstraints: const BoxConstraints.tightFor(width: 10, height: 10),
+        ),
+      );
+      children.forEach(paragraph.add);
+      // childCount == 3
+
+      // Create 2 TextBoxes (less than the number of children)
+      final boxes = List<ui.TextBox>.generate(
+        2,
+        (i) => ui.TextBox.fromLTRBD(i * 10.0, 0.0, (i + 1) * 10.0, 10.0, TextDirection.ltr),
+      );
+
+      // We expect the function to not throw an exception
+      // ignore: invalid_use_of_protected_member
+      expect(() => paragraph.positionInlineChildren(boxes), returnsNormally);
+    });
   });
 }
 
 class MockCanvas extends Fake implements Canvas {
-  Rect? drawedRect;
-  Paint? drawedRectPaint;
+  MockCanvas(this.operations);
+
+  final List<String> operations;
+  Rect? drawnRect;
+  Paint? drawnRectPaint;
+  List<Type> drawnItemTypes = <Type>[];
 
   @override
-  void drawRect(Rect rect, Paint paint) {
-    drawedRect = rect;
-    drawedRectPaint = paint;
+  void save() {
+    operations.add('save');
   }
 
   @override
-  void drawParagraph(ui.Paragraph paragraph, Offset offset) { }
+  void saveLayer(Rect? bounds, Paint paint) {
+    operations.add('saveLayer');
+  }
+
+  @override
+  void clipRect(Rect rect, {ui.ClipOp clipOp = ui.ClipOp.intersect, bool doAntiAlias = true}) {
+    operations.add('clipRect');
+  }
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    drawnRect = rect;
+    drawnRectPaint = paint;
+    drawnItemTypes.add(Rect);
+    operations.add(paint.shader == null ? 'selectionRect' : 'shaderRect');
+  }
+
+  @override
+  void drawParagraph(ui.Paragraph paragraph, Offset offset) {
+    drawnItemTypes.add(ui.Paragraph);
+    operations.add('paragraph');
+  }
+
+  @override
+  void restore() {
+    operations.add('restore');
+  }
+
+  @override
+  void translate(double dx, double dy) {
+    operations.add('translate');
+  }
+
+  void clear() {
+    drawnRect = null;
+    drawnRectPaint = null;
+    drawnItemTypes.clear();
+    operations.clear();
+  }
 }
 
 class MockPaintingContext extends Fake implements PaintingContext {
+  final List<String> operations = <String>[];
+
   @override
-  final MockCanvas canvas = MockCanvas();
+  late final MockCanvas canvas = MockCanvas(operations);
+
+  final List<ContainerLayer> pushedLayers = <ContainerLayer>[];
+
+  @override
+  void pushLayer(
+    ContainerLayer childLayer,
+    PaintingContextCallback painter,
+    Offset offset, {
+    Rect? childPaintBounds,
+  }) {
+    operations.add('pushLayer');
+    pushedLayers.add(childLayer);
+  }
 }
 
 class TestSelectionRegistrar extends SelectionRegistrar {
   final List<Selectable> selectables = <Selectable>[];
+
   @override
   void add(Selectable selectable) {
     selectables.add(selectable);
@@ -944,5 +1780,4 @@ class TestSelectionRegistrar extends SelectionRegistrar {
   void remove(Selectable selectable) {
     expect(selectables.remove(selectable), isTrue);
   }
-
 }
